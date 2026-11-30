@@ -38,7 +38,7 @@ func TestNegotiateRequestAPIAcceptsCurrentClient(t *testing.T) {
 
 func TestNegotiateRequestAPIRejectsUnsupportedVersion(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/project/data", nil)
-	request.Header.Set(compatibility.APIVersionHeader, "3")
+	request.Header.Set(compatibility.APIVersionHeader, "4")
 	response := httptest.NewRecorder()
 
 	if _, ok := negotiateRequestAPI(response, request); ok {
