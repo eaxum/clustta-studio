@@ -11,7 +11,7 @@ import (
 )
 
 // LatestVersion is the current schema version after all migrations.
-const LatestVersion = "2.2"
+const LatestVersion = "2.3"
 
 // Migration defines a single schema migration step.
 type Migration struct {
@@ -33,6 +33,7 @@ func All() []Migration {
 		{Version: "1.9", Description: "Add manage_share_links permission", Up: MigrateV1_9},
 		{Version: "2.0", Description: "Add project storage tables", Up: MigrateV2_0},
 		{Version: "2.2", Description: "Add versioned dependencies and project management permissions", Up: MigrateV2_2},
+		{Version: "2.3", Description: "Add project-wide scope and trash purge permissions", Up: MigrateV2_3},
 	}
 }
 
@@ -52,7 +53,11 @@ func RunMigrations(db *sqlx.DB, currentVersion string, schema string) error {
 	}
 	defer tx.Rollback()
 
-	if comparison == 0 {
+	v2_2Comparison, err := compatibility.CompareVersions(currentVersion, "2.2")
+	if err != nil {
+		return err
+	}
+	if v2_2Comparison >= 0 {
 		if err = repairV2_2Schema(tx); err != nil {
 			return err
 		}

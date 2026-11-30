@@ -1839,6 +1839,8 @@ type Role struct {
 	ManageIntegrations    bool                   `protobuf:"varint,38,opt,name=manage_integrations,json=manageIntegrations,proto3" json:"manage_integrations,omitempty"`
 	ManageProjectSettings bool                   `protobuf:"varint,39,opt,name=manage_project_settings,json=manageProjectSettings,proto3" json:"manage_project_settings,omitempty"`
 	ManageRoles           bool                   `protobuf:"varint,40,opt,name=manage_roles,json=manageRoles,proto3" json:"manage_roles,omitempty"`
+	ProjectWideScope      bool                   `protobuf:"varint,41,opt,name=project_wide_scope,json=projectWideScope,proto3" json:"project_wide_scope,omitempty"`
+	PurgeTrash            bool                   `protobuf:"varint,42,opt,name=purge_trash,json=purgeTrash,proto3" json:"purge_trash,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -2149,6 +2151,20 @@ func (x *Role) GetManageProjectSettings() bool {
 func (x *Role) GetManageRoles() bool {
 	if x != nil {
 		return x.ManageRoles
+	}
+	return false
+}
+
+func (x *Role) GetProjectWideScope() bool {
+	if x != nil {
+		return x.ProjectWideScope
+	}
+	return false
+}
+
+func (x *Role) GetPurgeTrash() bool {
+	if x != nil {
+		return x.PurgeTrash
 	}
 	return false
 }
@@ -3964,7 +3980,7 @@ const file_internal_repository_schema_proto_rawDesc = "" +
 	"\x06synced\x18\r \x01(\bR\x06synced\x12\x19\n" +
 	"\bgroup_id\x18\x0e \x01(\tR\agroupId\x125\n" +
 	"\x14source_checkpoint_id\x18\x0f \x01(\tH\x00R\x12sourceCheckpointId\x88\x01\x01B\x17\n" +
-	"\x15_source_checkpoint_id\"\x94\f\n" +
+	"\x15_source_checkpoint_id\"\xe3\f\n" +
 	"\x04Role\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05mtime\x18\x02 \x01(\x03R\x05mtime\x12\x12\n" +
@@ -4011,7 +4027,10 @@ const file_internal_repository_schema_proto_rawDesc = "" +
 	"\x10manage_workflows\x18% \x01(\bR\x0fmanageWorkflows\x12/\n" +
 	"\x13manage_integrations\x18& \x01(\bR\x12manageIntegrations\x126\n" +
 	"\x17manage_project_settings\x18' \x01(\bR\x15manageProjectSettings\x12!\n" +
-	"\fmanage_roles\x18( \x01(\bR\vmanageRoles\"z\n" +
+	"\fmanage_roles\x18( \x01(\bR\vmanageRoles\x12,\n" +
+	"\x12project_wide_scope\x18) \x01(\bR\x10projectWideScope\x12\x1f\n" +
+	"\vpurge_trash\x18* \x01(\bR\n" +
+	"purgeTrash\"z\n" +
 	"\bUserRole\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05mtime\x18\x02 \x01(\x03R\x05mtime\x12\x17\n" +

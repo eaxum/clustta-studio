@@ -1121,6 +1121,26 @@ func GetAssignee(tx *sqlx.Tx, id string) (models.CollectionAssignee, error) {
 	return assignee, nil
 }
 
+// GetUserCanModifyCollectionIds returns directly assigned collections and descendants.
+func GetUserCanModifyCollectionIds(tx *sqlx.Tx, userId string) (map[string]struct{}, error) {
+	assigned := []string{}
+	if err := tx.Select(&assigned, "SELECT collection_id FROM collection_assignee WHERE assignee_id = ?", userId); err != nil {
+		return nil, err
+	}
+	all := []models.Collection{}
+	if err := tx.Select(&all, "SELECT id, parent_id FROM collection WHERE trashed = 0"); err != nil {
+		return nil, err
+	}
+	result := map[string]struct{}{}
+	for _, id := range assigned {
+		result[id] = struct{}{}
+		for _, child := range getAllCollectionChildren(id, all) {
+			result[child] = struct{}{}
+		}
+	}
+	return result, nil
+}
+
 func AssignCollection(tx *sqlx.Tx, collectionId, userId string) error {
 	params := map[string]any{
 		"collection_id": collectionId,

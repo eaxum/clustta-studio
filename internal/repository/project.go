@@ -272,6 +272,8 @@ func initData(tx *sqlx.Tx) error {
 		ManageIntegrations:    true,
 		ManageProjectSettings: true,
 		ManageRoles:           true,
+		ProjectWideScope:      true,
+		PurgeTrash:            true,
 	}
 	productionManagerRoleAttributes := models.RoleAttributes{
 		ViewCollection:   true,
@@ -310,6 +312,7 @@ func initData(tx *sqlx.Tx) error {
 
 		ManageDependencies: true,
 		ManageShareLinks:   false,
+		ProjectWideScope:   true,
 	}
 	supervisorRoleAttributes := models.RoleAttributes{
 		ViewCollection:   true,
