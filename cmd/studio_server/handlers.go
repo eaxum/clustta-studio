@@ -1240,7 +1240,13 @@ func PostDataHandler(
 		return
 	}
 
-	if err := sync_service.AuthorizeProjectDataWrite(tx, authUser.Id, false, requestData); err != nil {
+	if err := sync_service.AuthorizeProjectDataWriteForAPI(
+		tx,
+		authUser.Id,
+		false,
+		compatibility.FromContext(r.Context()).Version,
+		requestData,
+	); err != nil {
 		log.Printf("AUDIT: user=%s action=sync_denied project=%s reason=%v", authUser.Id, project, err)
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return

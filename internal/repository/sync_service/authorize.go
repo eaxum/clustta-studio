@@ -1,6 +1,7 @@
 package sync_service
 
 import (
+	"clustta/internal/compatibility"
 	"clustta/internal/repository"
 	"clustta/internal/repository/models"
 	"fmt"
@@ -32,6 +33,11 @@ func deny(entity, op, id string) error {
 // If bypass is true (project owner or studio admin) all checks are skipped.
 // On the first violation the function returns a *PermissionError; otherwise nil.
 func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, data ProjectData) error {
+	return AuthorizeProjectDataWriteForAPI(tx, callerUserId, bypass, compatibility.CurrentAPIVersion, data)
+}
+
+// AuthorizeProjectDataWriteForAPI applies the selected wire contract's rules.
+func AuthorizeProjectDataWriteForAPI(tx *sqlx.Tx, callerUserId string, bypass bool, apiVersion string, data ProjectData) error {
 	if bypass {
 		return nil
 	}
@@ -44,7 +50,27 @@ func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, da
 	if err != nil {
 		return deny("project", "access", callerUserId)
 	}
-	isAdmin := role.Name == "admin"
+	projectWide := role.ProjectWideScope
+	allowedCollectionIds := map[string]struct{}{}
+	if !projectWide {
+		allowedCollectionIds, err = repository.GetUserCanModifyCollectionIds(tx, callerUserId)
+		if err != nil {
+			return err
+		}
+	}
+	hasCollectionScope := func(collectionId string) bool {
+		if projectWide {
+			return true
+		}
+		if collectionId == "" {
+			return false
+		}
+		_, allowed := allowedCollectionIds[collectionId]
+		return allowed
+	}
+	hasAssetScope := func(asset models.Asset) bool {
+		return projectWide || asset.AssigneeId == callerUserId || hasCollectionScope(asset.CollectionId)
+	}
 
 	// Build local indexes once for diff classification
 	localCollections, err := repository.GetSimpleCollections(tx)
@@ -120,23 +146,42 @@ func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, da
 	}
 
 	// Collections: create / update / (delete handled in tomb pass)
-	for _, c := range data.Collections {
+	sortedCollections, err := repository.TopologicalSort(data.Collections)
+	if err != nil {
+		return err
+	}
+	for _, c := range sortedCollections {
 		local, exists := collectionsById[c.Id]
 		if !exists {
-			if !role.CreateCollection {
+			if !role.CreateCollection || !hasCollectionScope(c.ParentId) {
 				return deny("collection", "create", c.Id)
 			}
+			collectionsById[c.Id] = c
+			allowedCollectionIds[c.Id] = struct{}{}
 			continue
 		}
-		if local.MTime < c.MTime && !role.UpdateCollection {
+		if !hasCollectionScope(local.Id) || (local.ParentId != c.ParentId && !hasCollectionScope(c.ParentId)) {
+			return deny("collection", "scope", c.Id)
+		}
+		trashChanged := local.Trashed != c.Trashed
+		if trashChanged && c.Trashed && !role.DeleteCollection {
+			return deny("collection", "delete", c.Id)
+		}
+		if trashChanged && !c.Trashed && !role.UpdateCollection {
+			return deny("collection", "restore", c.Id)
+		}
+		if collectionMetadataChanged(local, c) && !role.UpdateCollection {
 			return deny("collection", "update", c.Id)
+		}
+		if local.MTime < c.MTime {
+			collectionsById[c.Id] = c
 		}
 	}
 
 	// Collection assignees: create = AssignAsset
 	for _, ca := range data.CollectionAssignees {
 		if _, err := repository.GetAssignee(tx, ca.Id); err != nil {
-			if !role.AssignAsset {
+			if !role.AssignAsset || !hasCollectionScope(ca.CollectionId) {
 				return deny("collection_assignee", "create", ca.Id)
 			}
 		}
@@ -146,10 +191,21 @@ func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, da
 	for _, a := range data.Assets {
 		local, exists := assetsById[a.Id]
 		if !exists {
-			if !role.CreateAsset {
+			if !role.CreateAsset || !hasCollectionScope(a.CollectionId) {
 				return deny("asset", "create", a.Id)
 			}
+			assetsById[a.Id] = a
 			continue
+		}
+		if !hasAssetScope(local) || (local.CollectionId != a.CollectionId && !hasCollectionScope(a.CollectionId)) {
+			return deny("asset", "scope", a.Id)
+		}
+		trashChanged := local.Trashed != a.Trashed
+		if trashChanged && a.Trashed && !role.DeleteAsset {
+			return deny("asset", "delete", a.Id)
+		}
+		if trashChanged && !a.Trashed && !role.UpdateAsset {
+			return deny("asset", "restore", a.Id)
 		}
 		if local.MTime >= a.MTime {
 			continue
@@ -184,11 +240,20 @@ func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, da
 				return deny("asset", "assign", a.Id)
 			}
 		}
+		assetsById[a.Id] = a
 	}
 
 	// Asset checkpoints use CreateCheckpoint for creation and metadata edits.
 	for _, cp := range data.AssetsCheckpoints {
 		local, exists := checkpointsById[cp.Id]
+		assetID := cp.AssetId
+		if exists {
+			assetID = local.AssetId
+		}
+		asset, assetExists := assetsById[assetID]
+		if !assetExists || !hasAssetScope(asset) {
+			return deny("checkpoint", "scope", cp.Id)
+		}
 		if exists && local.MTime >= cp.MTime {
 			continue
 		}
@@ -199,6 +264,7 @@ func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, da
 			}
 			return deny("checkpoint", op, cp.Id)
 		}
+		checkpointsById[cp.Id] = cp
 	}
 
 	// Asset / collection dependencies → ManageDependencies
@@ -273,7 +339,26 @@ func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, da
 
 	// Tombs: classify by table_name, gate on the matching delete permission.
 	for _, t := range data.Tombs {
-		if err := authorizeTomb(role, isAdmin, t); err != nil {
+		if !projectWide {
+			switch t.TableName {
+			case "asset":
+				asset, exists := assetsById[t.Id]
+				if !exists || !hasAssetScope(asset) {
+					return deny("asset", "scope", t.Id)
+				}
+			case "collection":
+				if !hasCollectionScope(t.Id) {
+					return deny("collection", "scope", t.Id)
+				}
+			case "asset_checkpoint":
+				checkpoint, exists := checkpointsById[t.Id]
+				asset, assetExists := assetsById[checkpoint.AssetId]
+				if !exists || !assetExists || !hasAssetScope(asset) {
+					return deny("checkpoint", "scope", t.Id)
+				}
+			}
+		}
+		if err := authorizeTomb(role, projectWide, apiVersion == compatibility.CurrentAPIVersion, t); err != nil {
 			return err
 		}
 	}
@@ -283,22 +368,22 @@ func AuthorizeProjectDataWrite(tx *sqlx.Tx, callerUserId string, bypass bool, da
 
 // authorizeTomb checks delete permission for a single tombed item based on
 // its table_name. Unknown table names are treated as admin-only to fail closed.
-func authorizeTomb(role models.Role, isAdmin bool, t repository.Tomb) error {
+func authorizeTomb(role models.Role, projectWide, requirePurge bool, t repository.Tomb) error {
 	switch t.TableName {
 	case "asset":
-		if !role.DeleteAsset {
+		if !role.DeleteAsset || (requirePurge && (!projectWide || !role.PurgeTrash)) {
 			return deny("asset", "delete", t.Id)
 		}
 	case "asset_checkpoint":
-		if !role.DeleteCheckpoint {
+		if !role.DeleteCheckpoint || (requirePurge && (!projectWide || !role.PurgeTrash)) {
 			return deny("checkpoint", "delete", t.Id)
 		}
 	case "collection":
-		if !role.DeleteCollection {
+		if !role.DeleteCollection || (requirePurge && (!projectWide || !role.PurgeTrash)) {
 			return deny("collection", "delete", t.Id)
 		}
 	case "template":
-		if !role.DeleteTemplate {
+		if !role.DeleteTemplate || (requirePurge && (!projectWide || !role.PurgeTrash)) {
 			return deny("template", "delete", t.Id)
 		}
 	case "collection_assignee":
@@ -347,7 +432,7 @@ func authorizeTomb(role models.Role, isAdmin bool, t repository.Tomb) error {
 		}
 	default:
 		// Unknown project data is restricted to the reserved admin role.
-		if !isAdmin {
+		if !projectWide {
 			return deny(t.TableName, "delete", t.Id)
 		}
 	}
@@ -362,8 +447,16 @@ func assetMetadataChanged(local, incoming models.Asset) bool {
 		local.AssetTypeId != incoming.AssetTypeId ||
 		local.CollectionId != incoming.CollectionId ||
 		local.IsLink != incoming.IsLink ||
-		local.Pointer != incoming.Pointer ||
-		local.Trashed != incoming.Trashed
+		local.Pointer != incoming.Pointer
+}
+
+func collectionMetadataChanged(local, incoming models.Collection) bool {
+	return local.Name != incoming.Name ||
+		local.Description != incoming.Description ||
+		local.CollectionTypeId != incoming.CollectionTypeId ||
+		local.ParentId != incoming.ParentId ||
+		local.PreviewId != incoming.PreviewId ||
+		local.IsShared != incoming.IsShared
 }
 
 func checkpointPreviewChangeAllowed(asset models.Asset, checkpoints []models.Checkpoint, role models.Role) bool {

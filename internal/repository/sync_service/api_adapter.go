@@ -12,7 +12,7 @@ import (
 
 // ProjectDataBytesForAPI projects canonical sync data into the selected wire contract.
 func ProjectDataBytesForAPI(data []byte, apiVersion string) ([]byte, error) {
-	if apiVersion != compatibility.LegacyAPIVersion {
+	if apiVersion == compatibility.CurrentAPIVersion {
 		return data, nil
 	}
 
@@ -20,24 +20,41 @@ func ProjectDataBytesForAPI(data []byte, apiVersion string) ([]byte, error) {
 	if err := proto.Unmarshal(data, &projectData); err != nil {
 		return nil, err
 	}
-	projectData.AssetCheckpointTags = nil
-	projectData.Tomb = legacyTombs(projectData.Tomb)
-	for _, dependency := range projectData.AssetDependencies {
-		dependency.ResolutionMode = ""
-		dependency.CheckpointId = ""
-		dependency.AssetCheckpointTagId = ""
-	}
-	for _, checkpoint := range projectData.AssetsCheckpoints {
-		checkpoint.SourceCheckpointId = nil
+	if apiVersion == compatibility.LegacyAPIVersion {
+		projectData.AssetCheckpointTags = nil
+		projectData.Tomb = legacyTombs(projectData.Tomb)
+		for _, dependency := range projectData.AssetDependencies {
+			dependency.ResolutionMode = ""
+			dependency.CheckpointId = ""
+			dependency.AssetCheckpointTagId = ""
+		}
+		for _, checkpoint := range projectData.AssetsCheckpoints {
+			checkpoint.SourceCheckpointId = nil
+		}
 	}
 	for _, role := range projectData.Roles {
-		clearProjectManagementPermissions(role)
+		clearProjectRoleScope(role)
+		if apiVersion == compatibility.LegacyAPIVersion {
+			clearProjectManagementPermissions(role)
+		}
 	}
 	return proto.Marshal(&projectData)
 }
 
 // PreserveCanonicalFieldsForAPI prevents legacy writes from clearing newer fields.
 func PreserveCanonicalFieldsForAPI(tx *sqlx.Tx, apiVersion string, data *repositorypb.ProjectData) error {
+	if apiVersion == compatibility.CurrentAPIVersion {
+		return nil
+	}
+	for _, role := range data.Roles {
+		err := tx.QueryRowx(
+			"SELECT project_wide_scope, purge_trash FROM role WHERE id = ?",
+			role.Id,
+		).Scan(&role.ProjectWideScope, &role.PurgeTrash)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+	}
 	if apiVersion != compatibility.LegacyAPIVersion {
 		return nil
 	}
@@ -135,4 +152,9 @@ func clearProjectManagementPermissions(role *repositorypb.Role) {
 	role.ManageIntegrations = false
 	role.ManageProjectSettings = false
 	role.ManageRoles = false
+}
+
+func clearProjectRoleScope(role *repositorypb.Role) {
+	role.ProjectWideScope = false
+	role.PurgeTrash = false
 }

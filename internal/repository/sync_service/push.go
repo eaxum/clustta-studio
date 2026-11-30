@@ -32,11 +32,6 @@ func PushData(projectPath, remoteUrl string, userId string, callback func(int, i
 	defer tx.Rollback()
 
 	// data, err := LoadCheckpointData(tx)
-	err = repository.ClearTrash(tx)
-	if err != nil {
-		return err
-	}
-
 	data, err := LoadChangedData(tx)
 	if err != nil {
 		return err

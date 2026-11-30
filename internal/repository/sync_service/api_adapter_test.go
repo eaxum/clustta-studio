@@ -47,6 +47,8 @@ func TestPreserveCanonicalFieldsForAPI1(t *testing.T) {
 	db := sqlx.MustOpen("sqlite3", ":memory:")
 	defer db.Close()
 	db.MustExec(`
+		CREATE TABLE config (name TEXT PRIMARY KEY, value TEXT);
+		INSERT INTO config VALUES ('version', '2.2');
 		CREATE TABLE asset_dependency (
 			id TEXT PRIMARY KEY,
 			resolution_mode TEXT,
@@ -64,11 +66,13 @@ func TestPreserveCanonicalFieldsForAPI1(t *testing.T) {
 			manage_workflows BOOLEAN,
 			manage_integrations BOOLEAN,
 			manage_project_settings BOOLEAN,
-			manage_roles BOOLEAN
+			manage_roles BOOLEAN,
+			project_wide_scope BOOLEAN,
+			purge_trash BOOLEAN
 		);
 		INSERT INTO asset_dependency VALUES ('dependency', 'pinned', 'checkpoint', NULL);
 		INSERT INTO asset_checkpoint VALUES ('checkpoint', 'source');
-		INSERT INTO role VALUES ('role', 1, 1, 1, 1, 1, 1, 1, 1, 1);
+		INSERT INTO role VALUES ('role', 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
 	`)
 	tx := db.MustBegin()
 	defer tx.Rollback()
@@ -90,5 +94,59 @@ func TestPreserveCanonicalFieldsForAPI1(t *testing.T) {
 		!data.Roles[0].ManageRoles ||
 		len(data.AssetCheckpointTags) != 0 {
 		t.Fatalf("canonical fields were not preserved: %+v", data)
+	}
+}
+
+func TestAPI2ProjectionDoesNotRequireSchemaCheck(t *testing.T) {
+	encoded, err := proto.Marshal(&repositorypb.ProjectData{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = ProjectDataBytesForAPI(encoded, compatibility.PreviousAPIVersion); err != nil {
+		t.Fatalf("expected API 2 projection for schema 2.3: %v", err)
+	}
+}
+
+func TestAPI2PreservesRoleScopeOnWrite(t *testing.T) {
+	db := sqlx.MustOpen("sqlite3", ":memory:")
+	defer db.Close()
+	db.MustExec(`
+		CREATE TABLE role (id TEXT PRIMARY KEY, project_wide_scope BOOLEAN, purge_trash BOOLEAN);
+		INSERT INTO role VALUES ('manager', 1, 1);
+	`)
+	tx := db.MustBegin()
+	defer tx.Rollback()
+	data := &repositorypb.ProjectData{Roles: []*repositorypb.Role{{Id: "manager"}}}
+
+	if err := PreserveCanonicalFieldsForAPI(tx, compatibility.PreviousAPIVersion, data); err != nil {
+		t.Fatal(err)
+	}
+	if !data.Roles[0].ProjectWideScope || !data.Roles[0].PurgeTrash {
+		t.Fatal("expected API 2 write to preserve API 3 role fields")
+	}
+}
+
+func TestAPI2PreservesAPI2FieldsAndOmitsRoleScope(t *testing.T) {
+	encoded, err := proto.Marshal(&repositorypb.ProjectData{
+		AssetDependencies: []*repositorypb.AssetDependency{{Id: "dependency", ResolutionMode: "pinned"}},
+		Roles:             []*repositorypb.Role{{Id: "role", ManageRoles: true, ProjectWideScope: true, PurgeTrash: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := ProjectDataBytesForAPI(encoded, compatibility.PreviousAPIVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result repositorypb.ProjectData
+	if err = proto.Unmarshal(projected, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.AssetDependencies[0].ResolutionMode != "pinned" || !result.Roles[0].ManageRoles {
+		t.Fatal("API 2 fields were removed")
+	}
+	if result.Roles[0].ProjectWideScope || result.Roles[0].PurgeTrash {
+		t.Fatal("API 3 role fields leaked into API 2")
 	}
 }

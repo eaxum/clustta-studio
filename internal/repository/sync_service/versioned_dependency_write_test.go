@@ -12,6 +12,46 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
+func TestWriteProjectDataPreservesAssetTrashState(t *testing.T) {
+	db := sqlx.MustOpen("sqlite3", filepath.Join(t.TempDir(), "trash.db"))
+	defer db.Close()
+	db.MustExec(repository.ProjectSchema)
+	db.MustExec(`
+		INSERT INTO asset_type (id, mtime, name, icon) VALUES ('type', 1, 'Asset', 'asset');
+		INSERT INTO status (id, mtime, name, short_name, color) VALUES ('status', 1, 'Ready', 'RDY', '#fff');
+		INSERT INTO asset (id, created_at, mtime, name, extension, status_id, asset_type_id)
+		VALUES ('asset', 1, 1, 'Asset', '.blend', 'status', 'type');
+	`)
+	db.MustExec("INSERT INTO config (name, value, mtime) VALUES ('working_dir', ?, 1)", t.TempDir())
+	tx := db.MustBegin()
+	defer tx.Rollback()
+	var asset models.Asset
+	if err := tx.Get(&asset, "SELECT * FROM asset WHERE id = 'asset'"); err != nil {
+		t.Fatal(err)
+	}
+	asset.MTime, asset.Trashed = 2, true
+	if err := WriteProjectData(tx, ProjectData{Assets: []models.Asset{asset}}, false); err != nil {
+		t.Fatal(err)
+	}
+	var trashed bool
+	if err := tx.Get(&trashed, "SELECT trashed FROM asset WHERE id = 'asset'"); err != nil {
+		t.Fatal(err)
+	}
+	if !trashed {
+		t.Fatal("expected synchronized asset to remain trashed")
+	}
+	asset.MTime, asset.Trashed = 3, false
+	if err := WriteProjectData(tx, ProjectData{Assets: []models.Asset{asset}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Get(&trashed, "SELECT trashed FROM asset WHERE id = 'asset'"); err != nil {
+		t.Fatal(err)
+	}
+	if trashed {
+		t.Fatal("expected synchronized restore to clear trash state")
+	}
+}
+
 func TestWriteProjectDataCreatesAndUpdatesVersionedDependency(t *testing.T) {
 	db, err := sqlx.Open("sqlite3", filepath.Join(t.TempDir(), "project.db"))
 	if err != nil {
