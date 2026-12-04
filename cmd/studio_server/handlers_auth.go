@@ -50,6 +50,10 @@ type UserInfo struct {
 
 // RegisterUserHandler handles user registration for the studio server
 func RegisterUserHandler(w http.ResponseWriter, r *http.Request) {
+	if !authenticationPolicyAllows(true) {
+		SendErrorResponse(w, "Registration is disabled", http.StatusForbidden)
+		return
+	}
 	var data map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 		SendErrorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -190,6 +194,10 @@ func RegisterUserHandler(w http.ResponseWriter, r *http.Request) {
 
 // LoginUserHandler handles user login for the studio server
 func LoginUserHandler(w http.ResponseWriter, r *http.Request) {
+	if !authenticationPolicyAllows(false) {
+		SendErrorResponse(w, "Password login is disabled", http.StatusForbidden)
+		return
+	}
 	var data map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 		SendErrorResponse(w, "Invalid request body", http.StatusBadRequest)

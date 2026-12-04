@@ -25,6 +25,7 @@ type User struct {
 	AddedAt             time.Time      `db:"added_at" json:"added_at"`
 	Active              bool           `db:"active" json:"active"`
 	IsDeleted           bool           `db:"is_deleted" json:"is_deleted"`
+	HasLocalPassword    bool           `db:"has_local_password" json:"has_local_password"`
 	RoleId              sql.NullString `db:"role_id" json:"role_id"`
 }
 type Studio struct {

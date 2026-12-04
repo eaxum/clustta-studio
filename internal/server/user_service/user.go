@@ -157,7 +157,7 @@ func IsUserDeleted(tx *sqlx.Tx, emailOrUsername string) (bool, error) {
 func GetUserByUsernameOrEmail(tx *sqlx.Tx, emailOrUsername string) (models.User, error) {
 	var user models.User
 	query := `
-		SELECT id, first_name, last_name, username, email, active, password 
+		SELECT id, first_name, last_name, username, email, active, password, has_local_password
 		FROM user 
 		WHERE email = ? OR username = ?
 	`
@@ -199,6 +199,9 @@ func AuthenticateUser(tx *sqlx.Tx, emailOrUsername, password string) (models.Use
 			return user, false, nil
 		}
 		return user, false, err
+	}
+	if !user.HasLocalPassword {
+		return user, false, nil
 	}
 
 	storedPassword = user.Password

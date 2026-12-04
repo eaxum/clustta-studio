@@ -15,6 +15,8 @@ import (
 	"clustta/internal/studio_users_service"
 	"clustta/internal/utils"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -182,12 +184,22 @@ func startServer(serverType string) {
 	}
 
 	loadDefaults(&CONFIG)
+	configChanged := false
 	if CONFIG.InstallationID == "" {
 		CONFIG.InstallationID = uuid.NewString()
-		if serverType == "studio" {
-			if err := saveConfig(&CONFIG); err != nil {
-				log.Fatalf("Failed to persist Studio installation ID: %v", err)
-			}
+		configChanged = true
+	}
+	if CONFIG.AuthSecretKey == "" {
+		authKey := make([]byte, cryptoutil.KeySize)
+		if _, err := rand.Read(authKey); err != nil {
+			log.Fatalf("Failed to generate authentication secret key: %v", err)
+		}
+		CONFIG.AuthSecretKey = base64.StdEncoding.EncodeToString(authKey)
+		configChanged = true
+	}
+	if configChanged && serverType == "studio" {
+		if err := saveConfig(&CONFIG); err != nil {
+			log.Fatalf("Failed to persist Studio configuration: %v", err)
 		}
 	}
 	log.Printf("Studio installation ID: %s", CONFIG.InstallationID)

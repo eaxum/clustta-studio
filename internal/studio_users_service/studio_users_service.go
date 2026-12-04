@@ -180,5 +180,9 @@ func runMigrations(db *sqlx.DB) error {
 		}
 	}
 
+	if err := utils.AddColumnIfNotExist(db, "user", "has_local_password", "BOOLEAN", "1", false); err != nil {
+		return fmt.Errorf("failed to add has_local_password column: %w", err)
+	}
+
 	return nil
 }

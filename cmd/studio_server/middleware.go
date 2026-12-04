@@ -56,6 +56,9 @@ func isPublicRequest(r *http.Request) bool {
 	if r.URL.Path == "/ping" || r.URL.Path == "/version" || r.URL.Path == "/studio-key" || r.URL.Path == "/studio-info" {
 		return true
 	}
+	if strings.HasPrefix(r.URL.Path, "/auth/sso/") {
+		return true
+	}
 	return strings.HasPrefix(r.URL.Path, "/auth/email-exists/") ||
 		strings.HasPrefix(r.URL.Path, "/auth/username-exists/")
 }

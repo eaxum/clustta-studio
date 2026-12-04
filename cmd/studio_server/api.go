@@ -134,6 +134,8 @@ func (s *APIServer) Run() error {
 	router.HandleFunc("GET /auth/email-exists/{email}", CheckEmailExistHandler)
 	router.HandleFunc("GET /auth/username-exists/{username}", CheckUsernameExistHandler)
 	router.HandleFunc("GET /auth/user", GetCurrentUserHandler)
+	router.HandleFunc("GET /auth/sso/{provider}", rateLimitHandler(authLimiter, StartOIDCLoginHandler))
+	router.HandleFunc("GET /auth/sso/{provider}/callback", rateLimitHandler(authLimiter, OIDCCallbackHandler))
 
 	// ============================================
 	// User Profile Endpoints (basic fields only)
@@ -160,6 +162,12 @@ func (s *APIServer) Run() error {
 	router.HandleFunc("GET /studio/persons", GetStudioUsersHandler)
 	router.HandleFunc("PUT /studio/person/role", ChangeStudioUserRoleHandler)
 	router.HandleFunc("DELETE /studio/person/{user_id}", RemoveStudioUserHandler)
+	router.HandleFunc("GET /studio/auth", GetStudioAuthHandler)
+	router.HandleFunc("PUT /studio/auth/policy", SaveStudioAuthPolicyHandler)
+	router.HandleFunc("POST /studio/auth/providers", CreateAuthProviderHandler)
+	router.HandleFunc("PUT /studio/auth/providers/{provider_id}", UpdateAuthProviderHandler)
+	router.HandleFunc("DELETE /studio/auth/providers/{provider_id}", DeleteAuthProviderHandler)
+	router.HandleFunc("POST /studio/auth/providers/{provider_id}/test", TestAuthProviderHandler)
 
 	// ============================================
 	// User Lookup Endpoints

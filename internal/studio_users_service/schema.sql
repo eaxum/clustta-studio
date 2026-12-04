@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS user (
     added_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     active BOOLEAN DEFAULT 1,
     is_deleted BOOLEAN DEFAULT 0,
+    has_local_password BOOLEAN NOT NULL DEFAULT 1,
     role_id TEXT REFERENCES role(id)
 );
 
@@ -65,3 +66,39 @@ CREATE TABLE IF NOT EXISTS studio_integration_config (
     UNIQUE (studio_id, integration_id)
 );
 CREATE INDEX IF NOT EXISTS idx_studio_integration_config_studio ON studio_integration_config(studio_id);
+
+CREATE TABLE IF NOT EXISTS auth_provider (
+    id TEXT PRIMARY KEY NOT NULL,
+    slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    issuer_url TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    encrypted_client_secret TEXT NOT NULL,
+    scopes TEXT NOT NULL DEFAULT 'openid email profile',
+    enabled BOOLEAN NOT NULL DEFAULT 0,
+    provisioning_mode TEXT NOT NULL DEFAULT 'invitation_only',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS external_identity (
+    id TEXT PRIMARY KEY NOT NULL,
+    provider_id TEXT NOT NULL REFERENCES auth_provider(id) ON DELETE CASCADE,
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_login_at INTEGER NOT NULL,
+    UNIQUE (issuer, subject),
+    UNIQUE (provider_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_auth_policy (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    local_login_enabled BOOLEAN NOT NULL DEFAULT 1,
+    registration_enabled BOOLEAN NOT NULL DEFAULT 1,
+    default_provider_id TEXT REFERENCES auth_provider(id) ON DELETE SET NULL
+);
+
+INSERT OR IGNORE INTO studio_auth_policy (id) VALUES (1);

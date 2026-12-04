@@ -9,6 +9,7 @@ import (
 	"clustta/internal/repository"
 	"clustta/internal/repository/repositorypb"
 	"clustta/internal/repository/sync_service"
+	"clustta/internal/server/oidc_service"
 	"clustta/internal/utils"
 	"context"
 	"encoding/json"
@@ -269,6 +270,14 @@ type StudioInfoResponse struct {
 type StudioCapabilitiesResponse struct {
 	ProjectStorage ProjectStorageCapabilities `json:"project_storage"`
 	Server         extensions.Snapshot        `json:"server"`
+	Authentication AuthenticationCapabilities `json:"authentication"`
+}
+
+type AuthenticationCapabilities struct {
+	LocalLoginEnabled   bool                          `json:"local_login_enabled"`
+	RegistrationEnabled bool                          `json:"registration_enabled"`
+	DefaultProviderID   string                        `json:"default_provider_id"`
+	Providers           []oidc_service.PublicProvider `json:"providers"`
 }
 
 type ProjectStorageCapabilities struct {
@@ -304,7 +313,8 @@ func GetStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 				AvailableModes:      chunk_service.AvailableStorageModes(),
 				ConversionSupported: true,
 			},
-			Server: extensions.NormalizeSnapshot(studioExtension.Snapshot()),
+			Server:         extensions.NormalizeSnapshot(studioExtension.Snapshot()),
+			Authentication: studioAuthenticationCapabilities(),
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -416,12 +426,42 @@ func UpdateStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 				AvailableModes:      chunk_service.AvailableStorageModes(),
 				ConversionSupported: true,
 			},
-			Server: extensions.NormalizeSnapshot(studioExtension.Snapshot()),
+			Server:         extensions.NormalizeSnapshot(studioExtension.Snapshot()),
+			Authentication: studioAuthenticationCapabilities(),
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(response)
+}
+
+func studioAuthenticationCapabilities() AuthenticationCapabilities {
+	result := AuthenticationCapabilities{
+		LocalLoginEnabled:   true,
+		RegistrationEnabled: true,
+		Providers:           []oidc_service.PublicProvider{},
+	}
+	db, err := sqlx.Open("sqlite3", CONFIG.StudioUsersDB)
+	if err != nil {
+		return result
+	}
+	defer db.Close()
+	policy, err := oidc_service.GetPolicy(db)
+	if err == nil {
+		view := policy.View()
+		result.LocalLoginEnabled = view.LocalLoginEnabled
+		result.RegistrationEnabled = view.RegistrationEnabled && view.LocalLoginEnabled
+		result.DefaultProviderID = view.DefaultProviderID
+	}
+	providers, err := oidc_service.ListPublicProviders(db)
+	if err == nil {
+		for _, provider := range providers {
+			if authenticationProviderAvailable(db, provider.ID) {
+				result.Providers = append(result.Providers, provider)
+			}
+		}
+	}
+	return result
 }
 
 // GetStudioUsersHandler returns all studio users with their roles
