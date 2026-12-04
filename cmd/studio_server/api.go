@@ -152,6 +152,7 @@ func (s *APIServer) Run() error {
 	router.HandleFunc("GET /studio-info", GetStudioInfoHandler)
 	router.HandleFunc("PUT /studio-info", UpdateStudioInfoHandler)
 	router.HandleFunc("GET /storage-conversions", GetStorageConversionsHandler)
+	studioExtension.RegisterRoutes(router.ServeMux)
 
 	// ============================================
 	// Studio User Management Endpoints

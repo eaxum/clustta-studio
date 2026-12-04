@@ -14,6 +14,7 @@ import (
 )
 
 type Config struct {
+	InstallationID    string `json:"installation_id" envconfig:"CLUSTTA_INSTALLATION_ID"`
 	Host              string `json:"host" envconfig:"CLUSTTA_HOST"`
 	Port              string `json:"port" envconfig:"CLUSTTA_PORT"`
 	DataDir           string `json:"data_dir" envconfig:"DATA_DIR"`

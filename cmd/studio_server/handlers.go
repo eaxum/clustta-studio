@@ -1,6 +1,7 @@
 package main
 
 import (
+	"clustta/extensions"
 	"clustta/internal/auth_service"
 	"clustta/internal/chunk_service"
 	"clustta/internal/compatibility"
@@ -108,7 +109,9 @@ func PingHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type VersionResponse struct {
-	Version string `json:"version"`
+	Version        string              `json:"version"`
+	InstallationID string              `json:"installation_id"`
+	Capabilities   extensions.Snapshot `json:"capabilities"`
 }
 
 type UsageResponse struct {
@@ -124,7 +127,11 @@ func VersionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response := VersionResponse{Version: Version}
+	response := VersionResponse{
+		Version:        Version,
+		InstallationID: CONFIG.InstallationID,
+		Capabilities:   extensions.NormalizeSnapshot(studioExtension.Snapshot()),
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(response)
@@ -261,6 +268,7 @@ type StudioInfoResponse struct {
 
 type StudioCapabilitiesResponse struct {
 	ProjectStorage ProjectStorageCapabilities `json:"project_storage"`
+	Server         extensions.Snapshot        `json:"server"`
 }
 
 type ProjectStorageCapabilities struct {
@@ -296,6 +304,7 @@ func GetStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 				AvailableModes:      chunk_service.AvailableStorageModes(),
 				ConversionSupported: true,
 			},
+			Server: extensions.NormalizeSnapshot(studioExtension.Snapshot()),
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -407,6 +416,7 @@ func UpdateStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 				AvailableModes:      chunk_service.AvailableStorageModes(),
 				ConversionSupported: true,
 			},
+			Server: extensions.NormalizeSnapshot(studioExtension.Snapshot()),
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")

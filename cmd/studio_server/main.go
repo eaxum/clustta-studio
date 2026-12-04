@@ -1,6 +1,7 @@
 package main
 
 import (
+	"clustta/extensions"
 	"clustta/internal/chunk_service"
 	"clustta/internal/constants"
 	"clustta/internal/cryptoutil"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -180,6 +182,15 @@ func startServer(serverType string) {
 	}
 
 	loadDefaults(&CONFIG)
+	if CONFIG.InstallationID == "" {
+		CONFIG.InstallationID = uuid.NewString()
+		if serverType == "studio" {
+			if err := saveConfig(&CONFIG); err != nil {
+				log.Fatalf("Failed to persist Studio installation ID: %v", err)
+			}
+		}
+	}
+	log.Printf("Studio installation ID: %s", CONFIG.InstallationID)
 	if err := chunk_service.ConfigureProjectStorage(CONFIG.StorageDir); err != nil {
 		log.Printf("Warning: Deflated storage unavailable: %v", err)
 	}
@@ -313,6 +324,15 @@ func startServer(serverType string) {
 
 	// Initialize email service
 	email_service.Init(CONFIG.SMTPHost, CONFIG.SMTPPort, CONFIG.SMTPUser, CONFIG.SMTPPassword, CONFIG.SMTPFrom)
+
+	if err := studioExtension.Initialize(context.Background(), extensions.Environment{
+		InstallationID: CONFIG.InstallationID,
+		DataDir:        CONFIG.DataDir,
+		ProjectsDir:    CONFIG.ProjectsDir,
+		ServerType:     serverType,
+	}); err != nil {
+		log.Fatalf("Failed to initialize %s extension: %v", studioExtension.Snapshot().Edition, err)
+	}
 
 	// Start the integration listener manager when an encryption key is set.
 	if CONFIG.IntegrationSecretKey != "" {
