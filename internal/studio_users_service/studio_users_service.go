@@ -34,7 +34,7 @@ func InitDB(dbPath string) error {
 	// Create schema from embedded SQL file
 	err = utils.CreateSchema(db, Schema)
 	if err != nil {
-		return fmt.Errorf("failed to create schema: %w", err)
+		return fmt.Errorf("failed to create schema for %q: %w", dbPath, err)
 	}
 
 	// Initialize default data within a transaction

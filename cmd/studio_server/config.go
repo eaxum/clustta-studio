@@ -5,6 +5,7 @@ import (
 	"clustta/internal/utils"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +103,20 @@ func readEnv(cfg *Config) {
 	}
 }
 
+func ensureWritableDir(dir string) error {
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(dir, ".clustta-write-check-*")
+	if err != nil {
+		return err
+	}
+	probePath := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probePath)
+	return nil
+}
+
 func loadDefaults(cfg *Config) {
 	if cfg.Host == "" {
 		cfg.Host = "0.0.0.0"
@@ -125,9 +140,25 @@ func loadDefaults(cfg *Config) {
 		cfg.DataDir = defaultDataDir
 	}
 
-	// Create data directory if it doesn't exist
-	if err := os.MkdirAll(cfg.DataDir, os.ModePerm); err != nil {
-		processError(err)
+	// Ensure data directory exists and is writable; fall back to defaultDataDir
+	// if an explicit DATA_DIR (e.g., an unowned Docker bind mount) cannot be written.
+	if err := ensureWritableDir(cfg.DataDir); err != nil {
+		if cfg.DataDir != defaultDataDir {
+			unwritableDir := cfg.DataDir
+			log.Printf("Warning: DATA_DIR %q is not writable (%v); falling back to %q for studio databases. Fix host directory ownership/permissions to persist studio_users.db and sessions.db.", unwritableDir, err, defaultDataDir)
+			cfg.DataDir = defaultDataDir
+			if mkErr := os.MkdirAll(cfg.DataDir, os.ModePerm); mkErr != nil {
+				processError(mkErr)
+			}
+			if cfg.StudioUsersDB == filepath.Join(unwritableDir, "studio_users.db") {
+				cfg.StudioUsersDB = ""
+			}
+			if cfg.SessionDB == filepath.Join(unwritableDir, "sessions.db") {
+				cfg.SessionDB = ""
+			}
+		} else {
+			processError(err)
+		}
 	}
 
 	if cfg.ProjectsDir == "" {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -43,6 +44,37 @@ func TestReadEnvBeforeLoadDefaultsUsesDataDirForDBs(t *testing.T) {
 	}
 
 	wantSessionDB := filepath.Join(tempDataDir, "sessions.db")
+	if cfg.SessionDB != wantSessionDB {
+		t.Fatalf("SessionDB = %q, want %q", cfg.SessionDB, wantSessionDB)
+	}
+}
+
+func TestLoadDefaultsFallsBackWhenDataDirNotWritable(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("HOME", fakeHome)
+
+	blockingFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATA_DIR", blockingFile)
+
+	var cfg Config
+	readEnv(&cfg)
+	loadDefaults(&cfg)
+
+	wantDataDir := filepath.Join(fakeHome, "clustta", "data")
+	if cfg.DataDir != wantDataDir {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, wantDataDir)
+	}
+
+	wantUsersDB := filepath.Join(wantDataDir, "studio_users.db")
+	if cfg.StudioUsersDB != wantUsersDB {
+		t.Fatalf("StudioUsersDB = %q, want %q", cfg.StudioUsersDB, wantUsersDB)
+	}
+
+	wantSessionDB := filepath.Join(wantDataDir, "sessions.db")
 	if cfg.SessionDB != wantSessionDB {
 		t.Fatalf("SessionDB = %q, want %q", cfg.SessionDB, wantSessionDB)
 	}
