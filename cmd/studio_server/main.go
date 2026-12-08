@@ -139,6 +139,7 @@ func startServer(serverType string) {
 
 	if serverType == "studio" {
 		if !utils.FileExists("studio_config.json") {
+			readEnv(&CONFIG)
 			loadDefaults(&CONFIG)
 
 			file, err := os.Create("studio_config.json")
@@ -254,10 +255,13 @@ func startServer(serverType string) {
 	}
 
 	// Iterate over the directory entries
+	projectCount := 0
 	for _, entry := range entries {
 		// Check if the entry is a file and has the specified extension
 		if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), "."+extension) {
+			projectCount++
 			projectPath := filepath.Join(projectFolder, entry.Name())
+			log.Printf("Checking project %q...", entry.Name())
 
 			err := repository.UpdateProject(projectPath)
 			if err != nil {
@@ -269,6 +273,7 @@ func startServer(serverType string) {
 			}
 		}
 	}
+	log.Printf("Finished checking %d project(s)", projectCount)
 
 	go func() {
 		for {
