@@ -45,6 +45,34 @@ func TestRunMigrationsFromV1_2(t *testing.T) {
 	}
 }
 
+func TestRunMigrationsSkipsWhenAlreadyAtLatestVersion(t *testing.T) {
+	db, err := utils.OpenDb(filepath.Join(t.TempDir(), "latest.clst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	_, err = db.Exec(`
+		CREATE TABLE config (name TEXT PRIMARY KEY, value TEXT NOT NULL, mtime INTEGER NOT NULL);
+		INSERT INTO config (name, value, mtime) VALUES ('version', ?, 123);
+	`, LatestVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = RunMigrations(db, LatestVersion, versionedDependencyMigrationSchema); err != nil {
+		t.Fatalf("RunMigrations returned error for latest version: %v", err)
+	}
+
+	var mtime int
+	if err = db.Get(&mtime, "SELECT mtime FROM config WHERE name = 'version'"); err != nil {
+		t.Fatal(err)
+	}
+	if mtime != 123 {
+		t.Fatalf("expected config mtime to remain 123, got %d", mtime)
+	}
+}
+
 func createV1_2Database(t *testing.T, db *sqlx.DB) {
 	t.Helper()
 	_, err := db.Exec(`
