@@ -320,6 +320,7 @@ func ToPbCheckpoints(checkpoints []models.Checkpoint) []*repositorypb.Checkpoint
 			Synced:             c.Synced,
 			GroupId:            c.GroupId,
 			SourceCheckpointId: c.SourceCheckpointId,
+			VersionNumber:      c.VersionNumber,
 		}
 	}
 	return pb
@@ -995,6 +996,7 @@ func FromPbCheckpoint(pb *repositorypb.Checkpoint) models.Checkpoint {
 		Synced:             pb.Synced,
 		GroupId:            pb.GroupId,
 		SourceCheckpointId: pb.SourceCheckpointId,
+		VersionNumber:      pb.VersionNumber,
 	}
 }
 
