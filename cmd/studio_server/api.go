@@ -123,6 +123,7 @@ func (s *APIServer) Run() error {
 
 	// Studio integration /test issues outbound HTTP per call; cap it.
 	integrationTestLimiter := newIPRateLimiter(10, time.Minute)
+	inviteLookupLimiter := newIPRateLimiter(15, time.Minute)
 
 	// ============================================
 	// Authentication Endpoints
@@ -136,6 +137,12 @@ func (s *APIServer) Run() error {
 	router.HandleFunc("GET /auth/user", GetCurrentUserHandler)
 	router.HandleFunc("GET /auth/sso/{provider}", rateLimitHandler(authLimiter, StartOIDCLoginHandler))
 	router.HandleFunc("GET /auth/sso/{provider}/callback", rateLimitHandler(authLimiter, OIDCCallbackHandler))
+	router.HandleFunc("GET /auth/invite/{token}", rateLimitHandler(inviteLookupLimiter, GetInviteHandler))
+	router.HandleFunc("POST /auth/invite/accept", rateLimitHandler(authLimiter, AcceptInviteHandler))
+	router.HandleFunc("POST /auth/forgot-password", rateLimitHandler(authLimiter, ForgotPasswordHandler))
+	router.HandleFunc("POST /auth/reset-password", rateLimitHandler(authLimiter, ResetPasswordHandler))
+	router.HandleFunc("GET /invite", InviteBounceHandler)
+	router.HandleFunc("GET /reset-password", ResetPasswordBounceHandler)
 
 	// ============================================
 	// User Profile Endpoints (basic fields only)
@@ -160,8 +167,16 @@ func (s *APIServer) Run() error {
 	// Studio User Management Endpoints
 	// ============================================
 	router.HandleFunc("GET /studio/persons", GetStudioUsersHandler)
+	router.HandleFunc("POST /studio/person", AddStudioUserHandler)
 	router.HandleFunc("PUT /studio/person/role", ChangeStudioUserRoleHandler)
 	router.HandleFunc("DELETE /studio/person/{user_id}", RemoveStudioUserHandler)
+	router.HandleFunc("POST /studio/person/{user_id}/password-reset", AdminPasswordResetHandler)
+	router.HandleFunc("GET /studio/invitations", ListStudioInvitationsHandler)
+	router.HandleFunc("POST /studio/invitations/{id}/resend", ResendStudioInvitationHandler)
+	router.HandleFunc("DELETE /studio/invitations/{id}", RevokeStudioInvitationHandler)
+	router.HandleFunc("GET /studio/mail", GetStudioMailHandler)
+	router.HandleFunc("PUT /studio/mail", SaveStudioMailHandler)
+	router.HandleFunc("POST /studio/mail/test", rateLimitHandler(integrationTestLimiter, TestStudioMailHandler))
 	router.HandleFunc("GET /studio/auth", GetStudioAuthHandler)
 	router.HandleFunc("PUT /studio/auth/policy", SaveStudioAuthPolicyHandler)
 	router.HandleFunc("POST /studio/auth/providers", CreateAuthProviderHandler)

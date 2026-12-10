@@ -31,11 +31,14 @@ type Config struct {
 	Private           bool   `json:"private" envconfig:"PRIVATE"`
 	SecureCookies     bool   `json:"secure_cookies" envconfig:"SECURE_COOKIES"`
 	WindowsUIMode     string `json:"windows_ui_mode" envconfig:"WINDOWS_UI_MODE"`
-	SMTPHost          string `json:"smtp_host" envconfig:"SMTP_HOST"`
-	SMTPPort          int    `json:"smtp_port" envconfig:"SMTP_PORT"`
-	SMTPUser          string `json:"smtp_user" envconfig:"SMTP_USER"`
-	SMTPPassword      string `json:"smtp_password" envconfig:"SMTP_PASSWORD"`
-	SMTPFrom          string `json:"smtp_from" envconfig:"SMTP_FROM"`
+	SMTPHost     string `json:"smtp_host" envconfig:"SMTP_HOST"`
+	SMTPPort     int    `json:"smtp_port" envconfig:"SMTP_PORT"`
+	SMTPTLSMode  string `json:"smtp_tls_mode" envconfig:"SMTP_TLS_MODE"`
+	SMTPUser     string `json:"smtp_user" envconfig:"SMTP_USER"`
+	SMTPPassword string `json:"smtp_password" envconfig:"SMTP_PASSWORD"`
+	SMTPFrom     string `json:"smtp_from" envconfig:"SMTP_FROM"`
+	SMTPFromName string `json:"smtp_from_name" envconfig:"SMTP_FROM_NAME"`
+	SMTPEnabled  bool   `json:"smtp_enabled" envconfig:"SMTP_ENABLED"`
 	// IntegrationSecretKey is the base64-encoded 32-byte AES-GCM master key
 	// for encrypting integration credentials. Empty disables integrations.
 	IntegrationSecretKey string `json:"integration_secret_key" envconfig:"INTEGRATION_SECRET_KEY"`

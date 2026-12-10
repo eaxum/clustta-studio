@@ -5,6 +5,7 @@ import (
 	"clustta/internal/auth_service"
 	"clustta/internal/chunk_service"
 	"clustta/internal/compatibility"
+	"clustta/internal/email_service"
 	"clustta/internal/metadata_service"
 	"clustta/internal/repository"
 	"clustta/internal/repository/repositorypb"
@@ -271,6 +272,11 @@ type StudioCapabilitiesResponse struct {
 	ProjectStorage ProjectStorageCapabilities `json:"project_storage"`
 	Server         extensions.Snapshot        `json:"server"`
 	Authentication AuthenticationCapabilities `json:"authentication"`
+	Mail           MailCapabilities           `json:"mail"`
+}
+
+type MailCapabilities struct {
+	Configured bool `json:"configured"`
 }
 
 type AuthenticationCapabilities struct {
@@ -315,6 +321,7 @@ func GetStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 			},
 			Server:         extensions.NormalizeSnapshot(studioExtension.Snapshot()),
 			Authentication: studioAuthenticationCapabilities(),
+			Mail:           MailCapabilities{Configured: email_service.IsConfigured()},
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -428,6 +435,7 @@ func UpdateStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 			},
 			Server:         extensions.NormalizeSnapshot(studioExtension.Snapshot()),
 			Authentication: studioAuthenticationCapabilities(),
+			Mail:           MailCapabilities{Configured: email_service.IsConfigured()},
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")

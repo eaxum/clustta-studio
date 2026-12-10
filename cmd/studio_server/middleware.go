@@ -47,16 +47,20 @@ func isPublicRequest(r *http.Request) bool {
 	if r.Method == http.MethodOptions {
 		return true
 	}
-	if r.Method == http.MethodPost && (r.URL.Path == "/auth/register" || r.URL.Path == "/auth/login") {
+	if r.Method == http.MethodPost && (r.URL.Path == "/auth/register" ||
+		r.URL.Path == "/auth/login" ||
+		r.URL.Path == "/auth/invite/accept" ||
+		r.URL.Path == "/auth/forgot-password" ||
+		r.URL.Path == "/auth/reset-password") {
 		return true
 	}
 	if r.Method != http.MethodGet {
 		return false
 	}
-	if r.URL.Path == "/ping" || r.URL.Path == "/version" || r.URL.Path == "/studio-key" || r.URL.Path == "/studio-info" {
+	if r.URL.Path == "/ping" || r.URL.Path == "/version" || r.URL.Path == "/studio-key" || r.URL.Path == "/studio-info" || r.URL.Path == "/invite" || r.URL.Path == "/reset-password" {
 		return true
 	}
-	if strings.HasPrefix(r.URL.Path, "/auth/sso/") {
+	if strings.HasPrefix(r.URL.Path, "/auth/sso/") || strings.HasPrefix(r.URL.Path, "/auth/invite/") {
 		return true
 	}
 	return strings.HasPrefix(r.URL.Path, "/auth/email-exists/") ||

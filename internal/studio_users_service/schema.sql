@@ -102,3 +102,42 @@ CREATE TABLE IF NOT EXISTS studio_auth_policy (
 );
 
 INSERT OR IGNORE INTO studio_auth_policy (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS studio_invitation (
+    id TEXT PRIMARY KEY NOT NULL,
+    email TEXT NOT NULL COLLATE NOCASE,
+    role_id TEXT NOT NULL REFERENCES role(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    invited_by TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL,
+    accepted_at INTEGER,
+    revoked_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_invitation_email ON studio_invitation(email);
+
+CREATE TABLE IF NOT EXISTS password_reset_token (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_by TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_token_user ON password_reset_token(user_id);
+
+CREATE TABLE IF NOT EXISTS studio_mail_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled BOOLEAN NOT NULL DEFAULT 0,
+    host TEXT NOT NULL DEFAULT '',
+    port INTEGER NOT NULL DEFAULT 587,
+    tls_mode TEXT NOT NULL DEFAULT 'starttls',
+    username TEXT NOT NULL DEFAULT '',
+    encrypted_password TEXT NOT NULL DEFAULT '',
+    from_email TEXT NOT NULL DEFAULT '',
+    from_name TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO studio_mail_config (id) VALUES (1);

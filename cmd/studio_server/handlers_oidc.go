@@ -454,26 +454,59 @@ func resolveOIDCUser(db *sqlx.DB, provider oidc_service.Provider, claims oidcCla
 	if err != sql.ErrNoRows {
 		return user, err
 	}
-	err = tx.Get(&user, `SELECT id, first_name, last_name, username, email FROM user WHERE email = ? AND active = 1 AND is_deleted = 0`, strings.ToLower(claims.Email))
+	email := strings.ToLower(strings.TrimSpace(claims.Email))
+	err = tx.Get(&user, `SELECT id, first_name, last_name, username, email FROM user WHERE LOWER(email) = ? AND active = 1 AND is_deleted = 0`, email)
 	if err == sql.ErrNoRows {
-		if provider.ProvisioningMode != oidc_service.ProvisioningJustInTime {
-			return user, fmt.Errorf("an administrator must create your account before you can sign in")
+		var inactiveCount int
+		if countErr := tx.Get(&inactiveCount, `SELECT COUNT(*) FROM user WHERE LOWER(email) = ? AND (active = 0 OR is_deleted = 1)`, email); countErr == nil && inactiveCount > 0 {
+			return user, fmt.Errorf("your account has been disabled by an administrator")
 		}
+
+		var roleID string
+		var inviteID string
+		if provider.ProvisioningMode == oidc_service.ProvisioningInvitationOnly {
+			var inv struct {
+				ID        string `db:"id"`
+				RoleID    string `db:"role_id"`
+				ExpiresAt int64  `db:"expires_at"`
+			}
+			invErr := tx.Get(&inv, `
+				SELECT id, role_id, expires_at
+				FROM studio_invitation
+				WHERE LOWER(email) = ? AND accepted_at IS NULL AND revoked_at IS NULL
+				ORDER BY created_at DESC LIMIT 1
+			`, email)
+			if invErr != nil || time.Now().Unix() > inv.ExpiresAt {
+				return user, fmt.Errorf("an administrator must create or invite your account before you can sign in")
+			}
+			inviteID = inv.ID
+			roleID = inv.RoleID
+		} else {
+			var roleErr error
+			roleID, roleErr = getRoleID(tx, "user")
+			if roleErr != nil {
+				return user, roleErr
+			}
+		}
+
 		firstName, lastName := oidcNames(claims)
-		username := availableUsername(tx, claims.Email)
+		username := availableUsername(tx, email)
 		generatedPassword, passwordErr := randomHex(32)
 		if passwordErr != nil {
 			return user, passwordErr
 		}
-		created, createErr := user_service.CreateUser(tx, "", firstName, lastName, username, strings.ToLower(claims.Email), generatedPassword)
+		created, createErr := user_service.CreateUser(tx, "", firstName, lastName, username, email, generatedPassword)
 		if createErr != nil {
 			return user, createErr
 		}
-		role, roleErr := getRoleID(tx, "user")
-		if roleErr != nil {
-			return user, roleErr
+		if _, err = tx.Exec(`UPDATE user SET has_local_password = 0, active = 1, role_id = ? WHERE id = ?`, roleID, created.Id); err != nil {
+			return user, err
 		}
-		_, err = tx.Exec(`UPDATE user SET has_local_password = 0, role_id = ? WHERE id = ?`, role, created.Id)
+		if inviteID != "" {
+			if _, err = tx.Exec(`UPDATE studio_invitation SET accepted_at = ? WHERE id = ?`, time.Now().Unix(), inviteID); err != nil {
+				return user, err
+			}
+		}
 		user.Id, user.FirstName, user.LastName = created.Id, created.FirstName, created.LastName
 		user.UserName, user.Email = created.UserName, created.Email
 	} else if err != nil {

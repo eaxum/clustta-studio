@@ -5,7 +5,6 @@ import (
 	"clustta/internal/chunk_service"
 	"clustta/internal/constants"
 	"clustta/internal/cryptoutil"
-	"clustta/internal/email_service"
 	"clustta/internal/integration_listener"
 	"clustta/internal/repository"
 	"clustta/internal/server/models"
@@ -339,8 +338,10 @@ func startServer(serverType string) {
 	// Initialize session manager
 	InitSessionManager(sessionDb, CONFIG.SecureCookies)
 
-	// Initialize email service
-	email_service.Init(CONFIG.SMTPHost, CONFIG.SMTPPort, CONFIG.SMTPUser, CONFIG.SMTPPassword, CONFIG.SMTPFrom)
+	// Initialize email service (env vars take precedence over DB config)
+	if err := initMailService(); err != nil {
+		log.Printf("Warning: Could not initialize mail service: %v", err)
+	}
 
 	if err := studioExtension.Initialize(context.Background(), extensions.Environment{
 		InstallationID: CONFIG.InstallationID,
