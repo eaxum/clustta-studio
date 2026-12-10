@@ -1658,6 +1658,7 @@ type Checkpoint struct {
 	Synced             bool                   `protobuf:"varint,13,opt,name=synced,proto3" json:"synced,omitempty"`
 	GroupId            string                 `protobuf:"bytes,14,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
 	SourceCheckpointId *string                `protobuf:"bytes,15,opt,name=source_checkpoint_id,json=sourceCheckpointId,proto3,oneof" json:"source_checkpoint_id,omitempty"`
+	VersionNumber      int64                  `protobuf:"varint,16,opt,name=version_number,json=versionNumber,proto3" json:"version_number,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1795,6 +1796,13 @@ func (x *Checkpoint) GetSourceCheckpointId() string {
 		return *x.SourceCheckpointId
 	}
 	return ""
+}
+
+func (x *Checkpoint) GetVersionNumber() int64 {
+	if x != nil {
+		return x.VersionNumber
+	}
+	return 0
 }
 
 type Role struct {
@@ -3958,7 +3966,7 @@ const file_internal_repository_schema_proto_rawDesc = "" +
 	"\basset_id\x18\x03 \x01(\tR\aassetId\x12\x15\n" +
 	"\x06tag_id\x18\x04 \x01(\tR\x05tagId\x12#\n" +
 	"\rcheckpoint_id\x18\x05 \x01(\tR\fcheckpointId\x12\x16\n" +
-	"\x06synced\x18\x06 \x01(\bR\x06synced\"\xe4\x03\n" +
+	"\x06synced\x18\x06 \x01(\bR\x06synced\"\x8b\x04\n" +
 	"\n" +
 	"Checkpoint\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
@@ -3979,7 +3987,8 @@ const file_internal_repository_schema_proto_rawDesc = "" +
 	"\atrashed\x18\f \x01(\bR\atrashed\x12\x16\n" +
 	"\x06synced\x18\r \x01(\bR\x06synced\x12\x19\n" +
 	"\bgroup_id\x18\x0e \x01(\tR\agroupId\x125\n" +
-	"\x14source_checkpoint_id\x18\x0f \x01(\tH\x00R\x12sourceCheckpointId\x88\x01\x01B\x17\n" +
+	"\x14source_checkpoint_id\x18\x0f \x01(\tH\x00R\x12sourceCheckpointId\x88\x01\x01\x12%\n" +
+	"\x0eversion_number\x18\x10 \x01(\x03R\rversionNumberB\x17\n" +
 	"\x15_source_checkpoint_id\"\xe3\f\n" +
 	"\x04Role\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
