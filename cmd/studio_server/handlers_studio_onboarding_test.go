@@ -189,7 +189,7 @@ func TestOIDCInvitationOnlyConsumesInviteAndBlocksDeletedUser(t *testing.T) {
 	require.NoError(t, err)
 
 	// Uninvited email fails.
-	_, err = resolveOIDCUser(db, provider, oidcClaims{
+	_, err = resolveOIDCUser(db, provider, oidc_service.Claims{
 		Issuer:        provider.IssuerURL,
 		Subject:       "sub-uninvited",
 		Email:         "stranger@example.com",
@@ -198,7 +198,7 @@ func TestOIDCInvitationOnlyConsumesInviteAndBlocksDeletedUser(t *testing.T) {
 	require.Error(t, err)
 
 	// Invited email succeeds and receives invited role with has_local_password = 0.
-	user, err := resolveOIDCUser(db, provider, oidcClaims{
+	user, err := resolveOIDCUser(db, provider, oidc_service.Claims{
 		Issuer:        provider.IssuerURL,
 		Subject:       "sub-invited",
 		Email:         "sso-invitee@example.com",
@@ -218,7 +218,7 @@ func TestOIDCInvitationOnlyConsumesInviteAndBlocksDeletedUser(t *testing.T) {
 	// Soft-deleted user cannot sign back in via OIDC until reactivated.
 	_, err = db.Exec(`UPDATE user SET is_deleted = 1, active = 0 WHERE id = ?`, user.Id)
 	require.NoError(t, err)
-	_, err = resolveOIDCUser(db, provider, oidcClaims{
+	_, err = resolveOIDCUser(db, provider, oidc_service.Claims{
 		Issuer:        provider.IssuerURL,
 		Subject:       "sub-invited",
 		Email:         "sso-invitee@example.com",

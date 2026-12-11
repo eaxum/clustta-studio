@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -35,17 +36,6 @@ type oidcState struct {
 	Nonce        string
 	Verifier     string
 	ExpiresAt    time.Time
-}
-
-type oidcClaims struct {
-	Issuer        string `json:"iss"`
-	Subject       string `json:"sub"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
-	GivenName     string `json:"given_name"`
-	FamilyName    string `json:"family_name"`
-	Name          string `json:"name"`
-	Nonce         string `json:"nonce"`
 }
 
 type oidcUser struct {
@@ -407,8 +397,13 @@ func OIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		SendErrorResponse(w, "ID token verification failed", http.StatusUnauthorized)
 		return
 	}
-	var claims oidcClaims
+	var claims oidc_service.Claims
 	if err := idToken.Claims(&claims); err != nil || claims.Nonce != state.Nonce || claims.Subject == "" {
+		SendErrorResponse(w, "ID token claims are invalid", http.StatusUnauthorized)
+		return
+	}
+	claims, err = oidc_service.EnrichClaimsFromUserInfo(r.Context(), discovery, token, claims)
+	if err != nil && errors.Is(err, oidc_service.ErrUserInfoSubjectMismatch) {
 		SendErrorResponse(w, "ID token claims are invalid", http.StatusUnauthorized)
 		return
 	}
@@ -435,7 +430,7 @@ func OIDCCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("http://127.0.0.1:%s/sso/callback?%s", state.RedirectPort, query.Encode()), http.StatusFound)
 }
 
-func resolveOIDCUser(db *sqlx.DB, provider oidc_service.Provider, claims oidcClaims) (user oidcUser, err error) {
+func resolveOIDCUser(db *sqlx.DB, provider oidc_service.Provider, claims oidc_service.Claims) (user oidcUser, err error) {
 	tx, err := db.Beginx()
 	if err != nil {
 		return user, err
@@ -489,7 +484,7 @@ func resolveOIDCUser(db *sqlx.DB, provider oidc_service.Provider, claims oidcCla
 			}
 		}
 
-		firstName, lastName := oidcNames(claims)
+		firstName, lastName := oidc_service.DisplayNames(claims)
 		username := availableUsername(tx, email)
 		generatedPassword, passwordErr := randomHex(32)
 		if passwordErr != nil {
@@ -544,24 +539,6 @@ func availableUsername(tx *sqlx.Tx, email string) string {
 			return candidate
 		}
 	}
-}
-
-func oidcNames(claims oidcClaims) (string, string) {
-	firstName, lastName := strings.TrimSpace(claims.GivenName), strings.TrimSpace(claims.FamilyName)
-	if firstName == "" {
-		parts := strings.Fields(claims.Name)
-		if len(parts) > 0 {
-			firstName = parts[0]
-			lastName = strings.Join(parts[1:], " ")
-		}
-	}
-	if firstName == "" {
-		firstName = "Studio"
-	}
-	if lastName == "" {
-		lastName = "User"
-	}
-	return firstName, lastName
 }
 
 func decryptProviderSecret(provider oidc_service.Provider) (string, error) {
