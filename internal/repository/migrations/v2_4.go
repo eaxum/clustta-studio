@@ -3,6 +3,7 @@ package migrations
 import (
 	"clustta/internal/utils"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -19,7 +20,7 @@ func MigrateV2_4(tx *sqlx.Tx, _ string) error {
 	}
 
 	// Backfill rows that have no number yet, per asset, ordered by normalized
-	// creation time (same mixed epoch/text handling as nextCheckpointTime) with
+	// creation time (epoch values, RFC3339/SQLite text, and numeric strings) with
 	// the id as tiebreak. Numbering continues after the asset's existing
 	// maximum, so a second run is a no-op.
 	type checkpointRow struct {
@@ -33,7 +34,7 @@ func MigrateV2_4(tx *sqlx.Tx, _ string) error {
 		ORDER BY asset_id,
 			CASE
 				WHEN typeof(created_at) IN ('integer', 'real') THEN CAST(created_at AS INTEGER)
-				ELSE unixepoch(created_at)
+				ELSE COALESCE(unixepoch(created_at), CAST(created_at AS INTEGER))
 			END,
 			id
 	`)
@@ -60,5 +61,12 @@ func MigrateV2_4(tx *sqlx.Tx, _ string) error {
 		}
 		nextByAsset[row.AssetId] = next + 1
 	}
-	return nil
+
+	// Rotate the sync token so connected clients do a full pull and adopt the
+	// backfilled numbers instead of keeping their own local backfill.
+	hasConfig, err := utils.TableExists(tx, "config")
+	if err != nil || !hasConfig {
+		return err
+	}
+	return utils.SetProjectSyncToken(tx, uuid.New().String())
 }

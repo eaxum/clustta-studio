@@ -367,3 +367,44 @@ func TestSaveCheckpointsReplicaAssignsNumberForZeroInsert(t *testing.T) {
 		t.Fatalf("zero-version insert not assigned max+1, got %d", got)
 	}
 }
+
+func TestGetLatestCheckpointsByTimeIncludesVersionNumber(t *testing.T) {
+	_, tx := openCheckpointVersionTestDB(t)
+	insertCheckpointVersionAsset(t, tx, "asset-1")
+	insertVersionTestCheckpoint(t, tx, "older", "asset-1", "group", 100)
+	insertVersionTestCheckpoint(t, tx, "latest", "asset-1", "group", 200)
+	if _, err := tx.Exec(`UPDATE asset_checkpoint SET version_number = 2 WHERE id = 'latest'`); err != nil {
+		t.Fatal(err)
+	}
+
+	checkpoints, err := GetLatestCheckpointsByTime(tx, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checkpoints) != 1 || checkpoints[0].Id != "latest" {
+		t.Fatalf("unexpected latest checkpoints: %+v", checkpoints)
+	}
+	if checkpoints[0].VersionNumber != 2 {
+		t.Fatalf("expected version 2, got %d", checkpoints[0].VersionNumber)
+	}
+}
+
+func TestSaveCheckpointsAuthoritativeNumbersUnnumberedAfterBatchNumbers(t *testing.T) {
+	_, tx := openCheckpointVersionTestDB(t)
+	insertCheckpointVersionAsset(t, tx, "asset-1")
+
+	// The unnumbered row is older, but must not take the number the newer row carries.
+	incoming := []models.Checkpoint{
+		makeSyncCheckpoint("numbered", "asset-1", 1, 10, 200),
+		makeSyncCheckpoint("unnumbered", "asset-1", 0, 10, 100),
+	}
+	if err := SaveCheckpoints(tx, incoming, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := syncCheckpointVersion(t, tx, "numbered"); got != 1 {
+		t.Fatalf("numbered row was renumbered, got %d", got)
+	}
+	if got := syncCheckpointVersion(t, tx, "unnumbered"); got != 2 {
+		t.Fatalf("unnumbered row got %d, expected 2", got)
+	}
+}

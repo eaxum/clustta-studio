@@ -345,7 +345,13 @@ func SaveCheckpoints(tx *sqlx.Tx, checkpoints []models.Checkpoint, authoritative
 		}
 		ordered = append(ordered, sortableCheckpoint{checkpoint, createdAt})
 	}
+	// Numbered rows claim their numbers first, so a fallback MAX+1 for an
+	// unnumbered row can never take a number a later row in the batch carries.
 	sort.SliceStable(ordered, func(i, j int) bool {
+		iNumbered, jNumbered := ordered[i].checkpoint.VersionNumber > 0, ordered[j].checkpoint.VersionNumber > 0
+		if iNumbered != jNumbered {
+			return iNumbered
+		}
 		if ordered[i].createdAt != ordered[j].createdAt {
 			return ordered[i].createdAt < ordered[j].createdAt
 		}
@@ -563,7 +569,7 @@ func GetLatestCheckpointsByTime(tx *sqlx.Tx, checkpointTime int64) ([]models.Che
 		WHERE tc.created_at <= ? -- Replace with your higher Unix timestamp
 		  AND tc.trashed = 0
 	  )
-	  SELECT id, created_at, mtime, asset_id, xxhash_checksum, time_modified, file_size, chunks, comment, author_id, preview_id, trashed, synced
+	  SELECT id, created_at, mtime, asset_id, xxhash_checksum, time_modified, file_size, chunks, comment, author_id, preview_id, trashed, synced, version_number
 	  FROM latest_checkpoints WHERE rn = 1 ORDER BY latest_checkpoints.created_at DESC;`
 	err := tx.Select(&checkpoints, query, checkpointTime)
 	if err != nil && err == sql.ErrNoRows {
