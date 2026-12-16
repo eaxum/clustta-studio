@@ -143,6 +143,7 @@ func TestOlderMigrationCanApplyCurrentSelectorIndexes(t *testing.T) {
 		id TEXT PRIMARY KEY, mtime INTEGER NOT NULL, asset_id TEXT NOT NULL,
 		dependency_id TEXT NOT NULL, dependency_type_id TEXT NOT NULL, synced BOOLEAN DEFAULT 0 NOT NULL);
 		CREATE TABLE role (id TEXT PRIMARY KEY, mtime INTEGER NOT NULL, name TEXT NOT NULL, synced BOOLEAN DEFAULT 0 NOT NULL);
+		CREATE TABLE asset_checkpoint (id TEXT PRIMARY KEY, created_at DATETIME NOT NULL, asset_id TEXT NOT NULL);
 		INSERT INTO asset_dependency VALUES ('edge', 1, 'shot', 'boy', 'default', 1);`)
 	if err := RunMigrations(db, "1.9", string(schema)); err != nil {
 		t.Fatal(err)
@@ -163,7 +164,7 @@ func TestCurrentV2_2AddsCheckpointSourceBeforeApplyingSchema(t *testing.T) {
 	db.MustExec(`
 		CREATE TABLE config (name TEXT PRIMARY KEY, value TEXT NOT NULL, mtime INTEGER NOT NULL);
 		CREATE TABLE role (id TEXT PRIMARY KEY, mtime INTEGER NOT NULL, name TEXT NOT NULL, synced BOOLEAN DEFAULT 0 NOT NULL);
-		CREATE TABLE asset_checkpoint (id TEXT PRIMARY KEY);
+		CREATE TABLE asset_checkpoint (id TEXT PRIMARY KEY, created_at DATETIME NOT NULL, asset_id TEXT NOT NULL);
 		INSERT INTO config VALUES ('version', '2.2', 1);
 	`)
 	if err = RunMigrations(db, "2.2", string(schema)); err != nil {
@@ -186,7 +187,7 @@ func TestRunMigrationsRollsBackOnFinalSchemaFailure(t *testing.T) {
 			dependency_id TEXT NOT NULL, dependency_type_id TEXT NOT NULL,
 			synced BOOLEAN DEFAULT 0 NOT NULL
 		);
-		CREATE TABLE asset_checkpoint (id TEXT PRIMARY KEY);
+		CREATE TABLE asset_checkpoint (id TEXT PRIMARY KEY, created_at DATETIME NOT NULL, asset_id TEXT NOT NULL);
 		INSERT INTO config VALUES ('version', '2.0', 1);
 	`)
 

@@ -312,6 +312,7 @@ type AssetCheckpointTag struct {
 type Checkpoint struct {
 	Id                 string  `db:"id" json:"id"`
 	MTime              int     `db:"mtime" json:"mtime"`
+	VersionNumber      int64   `db:"version_number" json:"version_number"`
 	CreatedAt          string  `db:"created_at" json:"created_at"`
 	AssetId            string  `db:"asset_id" json:"asset_id"`
 	XXHashChecksum     string  `db:"xxhash_checksum" json:"xxhash_checksum"`

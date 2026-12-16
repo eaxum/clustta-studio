@@ -739,7 +739,7 @@ func WriteProjectData(tx *sqlx.Tx, data ProjectData, strict bool) error {
 		}
 		checkpoints = append(checkpoints, assetCheckpoint)
 	}
-	if err = repository.SaveCheckpoints(tx, checkpoints); err != nil {
+	if err = repository.SaveCheckpoints(tx, checkpoints, strict); err != nil {
 		return err
 	}
 	elapsed = time.Since(start)
@@ -1205,7 +1205,7 @@ func OverWriteProjectData(tx *sqlx.Tx, data ProjectData) error {
 	fmt.Printf("asset write took %s\n", elapsed)
 
 	start = time.Now()
-	if err = repository.SaveCheckpoints(tx, data.AssetsCheckpoints); err != nil {
+	if err = repository.SaveCheckpoints(tx, data.AssetsCheckpoints, false); err != nil {
 		return err
 	}
 	elapsed = time.Since(start)
