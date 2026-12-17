@@ -337,7 +337,10 @@ func backfillStudioContributionsFromClst(db *sqlx.DB, studioID, projectID, clstP
 	if err := ensureStudioDashboardTables(db); err != nil {
 		return 0, err
 	}
-	clstDB, err := sqlx.Open("sqlite3", clstPath)
+	if _, err := os.Stat(clstPath); err != nil {
+		return 0, err
+	}
+	clstDB, err := sqlx.Open("sqlite3", clstPath+"?_busy_timeout=1500&mode=ro")
 	if err != nil {
 		return 0, err
 	}
@@ -350,9 +353,21 @@ func backfillStudioContributionsFromClst(db *sqlx.DB, studioID, projectID, clstP
 	}
 	var rows []row
 	if err := clstDB.Select(&rows, `
-		SELECT author_id, substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
-		FROM checkpoint
-		WHERE trashed = 0 AND author_id != '' AND length(created_at) >= 10
+		SELECT
+			author_id,
+			CASE
+				WHEN typeof(created_at) IN ('integer', 'real') THEN strftime('%Y-%m-%d', created_at, 'unixepoch')
+				ELSE substr(created_at, 1, 10)
+			END AS day,
+			COUNT(*) AS cnt
+		FROM asset_checkpoint
+		WHERE trashed = 0
+			AND author_id != ''
+			AND created_at IS NOT NULL
+			AND (
+				(typeof(created_at) IN ('integer', 'real') AND created_at > 0)
+				OR length(created_at) >= 10
+			)
 		GROUP BY author_id, day
 	`); err != nil {
 		return 0, err
@@ -360,6 +375,9 @@ func backfillStudioContributionsFromClst(db *sqlx.DB, studioID, projectID, clstP
 
 	written := 0
 	for _, r := range rows {
+		if r.Day == "" {
+			continue
+		}
 		if err := upsertStudioContributionDailyExact(db, r.AuthorID, studioID, projectID, r.Day, r.Count); err != nil {
 			return written, err
 		}

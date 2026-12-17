@@ -159,11 +159,14 @@ func TestDashboardStudioRetentionBackfillSubscriptionsAndBot(t *testing.T) {
 		t.Fatalf("expected old activity pruned, got %d", remOld)
 	}
 
-	// 3. .clst backfill
+	// 3. .clst backfill using real asset_checkpoint schema with Unix epoch timestamps
 	clstPath := filepath.Join(t.TempDir(), "proj.clst")
 	pDB, _ := sqlx.Open("sqlite3", clstPath)
-	pDB.MustExec(`CREATE TABLE checkpoint (id TEXT PRIMARY KEY, author_id TEXT, created_at TEXT, trashed INTEGER)`)
-	pDB.MustExec(`INSERT INTO checkpoint VALUES ('c1', 'u1', '2026-11-05T10:00:00Z', 0), ('c2', 'u1', '2026-11-05T11:00:00Z', 0), ('c3', 'u1', '2026-11-05T12:00:00Z', 1)`)
+	pDB.MustExec(`CREATE TABLE asset_checkpoint (id TEXT PRIMARY KEY, author_id TEXT, created_at INTEGER, trashed INTEGER)`)
+	ts1 := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC).Unix()
+	ts2 := time.Date(2026, 11, 5, 11, 0, 0, 0, time.UTC).Unix()
+	ts3 := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC).Unix()
+	pDB.MustExec(`INSERT INTO asset_checkpoint VALUES ('c1', 'u1', $1, 0), ('c2', 'u1', $2, 0), ('c3', 'u1', $3, 1)`, ts1, ts2, ts3)
 	_ = pDB.Close()
 	written, err := backfillStudioContributionsFromClst(db, "priv", "FilmA", clstPath)
 	if err != nil || written != 1 {
