@@ -1,7 +1,6 @@
 package main
 
 import (
-	"clustta/internal/constants"
 	"clustta/internal/repository"
 	"clustta/internal/utils"
 	"encoding/json"
@@ -11,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/jmoiron/sqlx"
 )
 
 // AddProjectCollaboratorHandler adds collaborators to a project.
@@ -127,9 +124,9 @@ func AddProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Add to studio_project_user for fast lookup (after .clst commit to avoid DB lock)
 	if len(addedUserIds) > 0 {
-		sudb, err := sqlx.Open("sqlite3", constants.StudioUsersDBPath)
+		sudb, err := openStudioProjectRegistryDB()
 		if err != nil {
-			log.Printf("[AddProjectCollaborator] Failed to open studio_users DB at %q: %v", constants.StudioUsersDBPath, err)
+			log.Printf("[AddProjectCollaborator] Failed to open studio_users DB: %v", err)
 		} else {
 			actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
 			studioName := studioDisplayLabel()
@@ -230,7 +227,7 @@ func RemoveProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 	ptx.Commit()
 
 	// Remove from studio_project_user
-	sudb, err := sqlx.Open("sqlite3", constants.StudioUsersDBPath)
+	sudb, err := openStudioProjectRegistryDB()
 	if err != nil {
 		log.Printf("[RemoveProjectCollaborator] Failed to open studio_users DB: %v", err)
 	} else {

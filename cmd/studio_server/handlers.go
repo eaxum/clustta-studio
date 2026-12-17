@@ -717,6 +717,9 @@ func PostProjectHandler(
 	}
 	dbConn.Close()
 	projectInfo.StorageMode = payload.StorageMode
+	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
+		log.Printf("Warning: Failed to update project registry after create (%s): %v", projectName, err)
+	}
 
 	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
 		actorName := formatStudioActorName(user.FirstName, user.LastName, user.Username)
@@ -772,6 +775,9 @@ func RenameProjectHandler(
 	}
 
 	newProjectPath := filepath.Join(filepath.Dir(projectPath), newProjectName+".clst")
+	if err := renameStudioProjectInIndex(projectName, newProjectName, newProjectPath); err != nil {
+		log.Printf("Warning: Failed to update project registry after rename (%s -> %s): %v", projectName, newProjectName, err)
+	}
 
 	projectInfo, err := repository.GetProjectInfo(newProjectPath, user)
 	if err != nil {
@@ -837,6 +843,9 @@ func DeleteProjectHandler(w http.ResponseWriter, r *http.Request) {
 	if utils.FileExists(journal) {
 		os.Remove(journal)
 	}
+	if err := deleteStudioProjectFromIndex(projectName); err != nil {
+		log.Printf("Warning: Failed to delete project from registry (%s): %v", projectName, err)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -867,6 +876,9 @@ func ToggleProjectCloseHandler(
 		log.Printf("Request error: %v", err)
 		http.Error(w, "Internal server error", 400)
 		return
+	}
+	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
+		log.Printf("Warning: Failed to update project registry after toggle-close (%s): %v", projectName, err)
 	}
 
 	projectInfo, err := repository.GetProjectDiscoveryInfo(projectPath, user)
@@ -912,6 +924,9 @@ func SetProjectIconHandler(
 		log.Printf("Request error: %v", err)
 		http.Error(w, "Internal server error", 400)
 		return
+	}
+	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
+		log.Printf("Warning: Failed to update project registry after icon update (%s): %v", projectName, err)
 	}
 
 	projectInfo, err := repository.GetProjectInfo(projectPath, user)
@@ -1068,65 +1083,26 @@ func GetProjectsHandler(
 	}
 	projectFolder := CONFIG.ProjectsDir
 
-	extension := "clst"
-	projects := []repository.ProjectInfo{}
-
-	// Read the directory
-	entries, err := os.ReadDir(projectFolder)
-	if err != nil {
-		log.Printf("Request error: %v", err)
-		http.Error(w, "Internal server error", 400)
-		return
-	}
-
 	user, ok := authenticatedRepositoryUser(w, r)
 	if !ok {
 		return
 	}
 
-	// Iterate over the directory entries
-	for _, entry := range entries {
-		// Check if the entry is a file and has the specified extension
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), extension) {
-			projectPath := filepath.Join(projectFolder, entry.Name())
-
-			fileInfo, err := entry.Info()
-			if err != nil {
-				log.Printf("Request error: %v", err)
-				http.Error(w, "Internal server error", 500)
-				return
-			}
-			if fileInfo.Size() == 0 {
-				os.Remove(projectPath)
-			}
-
-			valid, err := repository.VerifyProjectIntegrity(projectPath)
-			if !valid || err != nil {
-				continue
-			}
-
-			userInProject, err := repository.UserInProject(projectPath, user.Id)
-			if err != nil {
-				log.Printf("Request error: %v", err)
-				http.Error(w, "Internal server error", 400)
-				return
-			}
-			if userInProject {
-				projectInfo, err := repository.GetProjectDiscoveryInfo(projectPath, user)
-				if err != nil {
-					log.Printf("Request error: %v", err)
-					http.Error(w, "Internal server error", 400)
-					return
-				}
-				projects = append(projects, projectInfo)
-			}
-
-		}
+	var (
+		projects []repository.ProjectInfo
+		err      error
+	)
+	if studioUsersDBPath() != "" {
+		projects, err = listStudioProjectsForUser(user.Id)
+	} else {
+		projects, err = listStudioProjectsDirectFallback(projectFolder, user.Id)
+	}
+	if err != nil {
+		log.Printf("Request error: %v", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
 	}
 
-	// projectsData := map[string]interface{}{
-	// 	"projects": projects,
-	// }
 	objJson, _ := json.Marshal(projects)
 	w.Write(objJson)
 }
@@ -1360,6 +1336,9 @@ func PostDataHandler(
 		return
 	}
 	utils.RunPassiveCheckpoint(db)
+	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
+		log.Printf("Warning: Failed to update project registry after sync (%s): %v", project, err)
+	}
 
 	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
 		actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
@@ -1506,6 +1485,9 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "Error committing status changes", http.StatusInternalServerError)
 		return
+	}
+	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
+		log.Printf("Warning: Failed to update project registry after status update (%s): %v", project, err)
 	}
 
 	if ddb, dErr := openStudioDashboardDB(); dErr == nil {

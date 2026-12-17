@@ -44,6 +44,9 @@ func conversionForProject(projectName string) (projectStorageConversion, error) 
 		return projectStorageConversion{}, err
 	}
 	state, err := chunk_service.GetStorageConversionState(projectPath)
+	if err == nil && state.CurrentMode != "" {
+		_ = updateStudioProjectStorageModeInIndex(projectName, state.CurrentMode)
+	}
 	return projectStorageConversion{ProjectName: projectName, StorageConversionState: state}, err
 }
 
@@ -53,6 +56,9 @@ func conversionSummaryForProject(ctx context.Context, projectName string) (proje
 		return projectStorageConversion{}, err
 	}
 	state, err := chunk_service.GetStorageConversionSummary(ctx, projectPath)
+	if err == nil && state.CurrentMode != "" {
+		_ = updateStudioProjectStorageModeInIndex(projectName, state.CurrentMode)
+	}
 	return projectStorageConversion{ProjectName: projectName, StorageConversionState: state}, err
 }
 

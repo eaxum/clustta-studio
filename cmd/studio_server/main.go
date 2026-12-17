@@ -296,6 +296,11 @@ func startServer(serverType string) {
 		}
 	}
 	log.Printf("Finished checking %d project(s)", projectCount)
+	if studioUsersDBPath() != "" {
+		if err := backfillStudioProjectRegistry(projectFolder); err != nil {
+			log.Printf("Warning: Failed to backfill studio project registry: %v", err)
+		}
+	}
 
 	go func() {
 		for {

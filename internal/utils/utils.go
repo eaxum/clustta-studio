@@ -78,6 +78,32 @@ func OpenDb(dbPath string) (*sqlx.DB, error) {
 	return dbConn, err
 }
 
+// OpenDbReadOnly opens an existing SQLite database in read-only mode without write PRAGMAs.
+func OpenDbReadOnly(dbPath string) (*sqlx.DB, error) {
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	slashPath := filepath.ToSlash(absPath)
+	var dsn string
+	if strings.HasPrefix(slashPath, "//") {
+		dsn = "file:" + slashPath + "?mode=ro&_busy_timeout=5000"
+	} else {
+		uri := url.URL{
+			Scheme:   "file",
+			Path:     "/" + strings.TrimPrefix(slashPath, "/"),
+			RawQuery: "mode=ro&_busy_timeout=5000",
+		}
+		dsn = uri.String()
+	}
+	dbConn, err := sqlx.Open("sqlite3", dsn)
+	if err != nil {
+		return nil, err
+	}
+	dbConn.SetMaxOpenConns(1)
+	return dbConn, nil
+}
+
 // RunPassiveCheckpoint performs a non-blocking WAL checkpoint. It copies
 // committed WAL pages back into the main database file without waiting for
 // active readers or writers, so it never causes "database is locked" stalls.

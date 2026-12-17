@@ -50,6 +50,21 @@ CREATE TABLE IF NOT EXISTS studio_project_user (
     PRIMARY KEY (project_name, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS studio_project (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    version TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '',
+    preview_id TEXT NOT NULL DEFAULT '',
+    is_closed INTEGER NOT NULL DEFAULT 0,
+    sync_token TEXT NOT NULL DEFAULT '',
+    storage_mode TEXT NOT NULL DEFAULT '',
+    file_mtime INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_studio_project_user_user_id ON studio_project_user(user_id);
+
 -- External integration configuration (Kitsu, etc.) for this studio.
 -- Single-tenant: studio_id is always '' here; column kept for schema parity.
 CREATE TABLE IF NOT EXISTS studio_integration_config (

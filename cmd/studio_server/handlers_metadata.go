@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jmoiron/sqlx"
+	"log"
 	"net/http"
 )
 
@@ -18,30 +19,30 @@ func writeMutationError(w http.ResponseWriter, e error) {
 	}
 	http.Error(w, e.Error(), status)
 }
-func openMutationProject(w http.ResponseWriter, r *http.Request) (string, *sqlx.DB, bool) {
+func openMutationProject(w http.ResponseWriter, r *http.Request) (string, string, *sqlx.DB, bool) {
 	u, ok := getAuthUser(r)
 	if !ok {
 		http.Error(w, "Unauthorized", 401)
-		return "", nil, false
+		return "", "", nil, false
 	}
 	path, e := safeProjectPath(CONFIG.ProjectsDir, r.PathValue("project"))
 	if e != nil {
 		http.Error(w, "Invalid project name", 400)
-		return "", nil, false
+		return "", "", nil, false
 	}
 	if !utils.FileExists(path) {
 		http.Error(w, "Project Not Found", 404)
-		return "", nil, false
+		return "", "", nil, false
 	}
 	db, e := utils.OpenDb(path)
 	if e != nil {
 		http.Error(w, "Error opening project file", 500)
-		return "", nil, false
+		return "", "", nil, false
 	}
-	return u.Id, db, true
+	return u.Id, path, db, true
 }
 func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
-	id, db, ok := openMutationProject(w, r)
+	id, projectPath, db, ok := openMutationProject(w, r)
 	if !ok {
 		return
 	}
@@ -65,6 +66,9 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 	if e = tx.Commit(); e != nil {
 		http.Error(w, "Internal server error", 500)
 		return
+	}
+	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
+		log.Printf("Warning: Failed to update project registry after asset patch (%s): %v", projectPath, idxErr)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
@@ -94,7 +98,7 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func PatchCollectionsHandler(w http.ResponseWriter, r *http.Request) {
-	id, db, ok := openMutationProject(w, r)
+	id, projectPath, db, ok := openMutationProject(w, r)
 	if !ok {
 		return
 	}
@@ -119,12 +123,15 @@ func PatchCollectionsHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", 500)
 		return
 	}
+	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
+		log.Printf("Warning: Failed to update project registry after collection patch (%s): %v", projectPath, idxErr)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
 }
 
 func PutAssetTypeHandler(w http.ResponseWriter, r *http.Request) {
-	id, db, ok := openMutationProject(w, r)
+	id, projectPath, db, ok := openMutationProject(w, r)
 	if !ok {
 		return
 	}
@@ -150,12 +157,15 @@ func PutAssetTypeHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", 500)
 		return
 	}
+	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
+		log.Printf("Warning: Failed to update project registry after asset type update (%s): %v", projectPath, idxErr)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
 }
 
 func PutCollectionTypeHandler(w http.ResponseWriter, r *http.Request) {
-	id, db, ok := openMutationProject(w, r)
+	id, projectPath, db, ok := openMutationProject(w, r)
 	if !ok {
 		return
 	}
@@ -180,6 +190,9 @@ func PutCollectionTypeHandler(w http.ResponseWriter, r *http.Request) {
 	if e = tx.Commit(); e != nil {
 		http.Error(w, "Internal server error", 500)
 		return
+	}
+	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
+		log.Printf("Warning: Failed to update project registry after collection type update (%s): %v", projectPath, idxErr)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
