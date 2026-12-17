@@ -3,6 +3,7 @@ package main
 import (
 	"clustta/internal/cryptoutil"
 	"clustta/internal/integrations"
+	"clustta/internal/notifications"
 	"clustta/internal/server/studio_integration_service"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,15 @@ func insecureApiUrlWarning(apiUrl string) string {
 	return "This integration URL uses plain HTTP. Credentials are transmitted in cleartext on every reconnect; switch to HTTPS in production."
 }
 
+func isNotificationIntegration(integrationID string) bool {
+	switch integrationID {
+	case notifications.ChannelDiscord, notifications.ChannelSlack, notifications.ChannelEmail:
+		return true
+	default:
+		return false
+	}
+}
+
 // resolveIntegrationAccess authenticates the request and returns an open DB.
 // Caller must Close the returned db.
 func resolveIntegrationAccess(w http.ResponseWriter, r *http.Request) (db *sqlx.DB, integrationId string, ok bool) {
@@ -91,9 +101,11 @@ func resolveIntegrationAccess(w http.ResponseWriter, r *http.Request) (db *sqlx.
 		SendErrorResponse(w, "Missing integration id", http.StatusBadRequest)
 		return nil, "", false
 	}
-	if _, err := integrations.Get(integrationId); err != nil {
-		SendErrorResponse(w, "Unknown integration", http.StatusBadRequest)
-		return nil, "", false
+	if !isNotificationIntegration(integrationId) {
+		if _, err := integrations.Get(integrationId); err != nil {
+			SendErrorResponse(w, "Unknown integration", http.StatusBadRequest)
+			return nil, "", false
+		}
 	}
 
 	db, err = sqlx.Open("sqlite3", CONFIG.StudioUsersDB)
@@ -102,6 +114,19 @@ func resolveIntegrationAccess(w http.ResponseWriter, r *http.Request) (db *sqlx.
 		return nil, "", false
 	}
 	return db, integrationId, true
+}
+
+// validateStudioIntegrationCredentials verifies credentials for Kitsu or notification channels.
+func validateStudioIntegrationCredentials(integrationId, apiUrl, email, password string) error {
+	if isNotificationIntegration(integrationId) {
+		return studioDispatcher.TestChannel(notifications.ChannelConfig{
+			Channel:    integrationId,
+			WebhookURL: apiUrl,
+			BotToken:   password,
+			Enabled:    true,
+		})
+	}
+	return validateKitsuCredentials(integrationId, apiUrl, email, password)
 }
 
 // validateKitsuCredentials performs a live login to verify credentials.
@@ -140,7 +165,22 @@ func SaveStudioIntegrationHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	payload.ApiUrl = normaliseApiUrl(payload.ApiUrl)
 	payload.Email = strings.TrimSpace(payload.Email)
-	if payload.ApiUrl == "" || payload.Email == "" || payload.Password == "" {
+	if integrationId == notifications.ChannelEmail {
+		if payload.ApiUrl == "" {
+			payload.ApiUrl = "smtp://clustta"
+		}
+		if payload.Email == "" {
+			payload.Email = "digest"
+		}
+		if payload.Password == "" {
+			payload.Password = "enabled"
+		}
+	} else if isNotificationIntegration(integrationId) {
+		if payload.ApiUrl == "" && strings.TrimSpace(payload.Password) == "" {
+			SendErrorResponse(w, "Provide a webhook URL or bot token", http.StatusBadRequest)
+			return
+		}
+	} else if payload.ApiUrl == "" || payload.Email == "" || payload.Password == "" {
 		SendErrorResponse(w, "api_url, email and password are required", http.StatusBadRequest)
 		return
 	}
@@ -150,8 +190,8 @@ func SaveStudioIntegrationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := validateKitsuCredentials(integrationId, payload.ApiUrl, payload.Email, payload.Password); err != nil {
-		SendErrorResponse(w, "Could not authenticate with the integration: "+err.Error(), http.StatusBadRequest)
+	if err := validateStudioIntegrationCredentials(integrationId, payload.ApiUrl, payload.Email, payload.Password); err != nil {
+		SendErrorResponse(w, "Could not validate integration: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -185,7 +225,7 @@ func SaveStudioIntegrationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if ListenerManager != nil {
+	if ListenerManager != nil && !isNotificationIntegration(integrationId) {
 		if payload.Enabled {
 			if err := ListenerManager.Restart(r.Context(), studioIdSingleTenant, integrationId); err != nil {
 				SendErrorResponse(w, "Saved but failed to start listener: "+err.Error(), http.StatusInternalServerError)
@@ -217,7 +257,7 @@ func DeleteStudioIntegrationHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer db.Close()
 
-	if ListenerManager != nil {
+	if ListenerManager != nil && !isNotificationIntegration(integrationId) {
 		ListenerManager.Stop(studioIdSingleTenant, integrationId)
 	}
 
@@ -264,7 +304,7 @@ func TestStudioIntegrationHandler(w http.ResponseWriter, r *http.Request) {
 	if payload.Password != "" {
 		supplied++
 	}
-	if supplied != 0 && supplied != 3 {
+	if !isNotificationIntegration(integrationId) && supplied != 0 && supplied != 3 {
 		SendErrorResponse(w, "Provide all of api_url, email and password to test new credentials, or send an empty body to re-test stored credentials.", http.StatusBadRequest)
 		return
 	}
@@ -286,6 +326,11 @@ func TestStudioIntegrationHandler(w http.ResponseWriter, r *http.Request) {
 		cfg, err := studio_integration_service.Get(tx, studioIdSingleTenant, integrationId)
 		tx.Rollback()
 		if err != nil {
+			if integrationId == notifications.ChannelEmail {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": studioDispatcher.TestChannel(notifications.ChannelConfig{Channel: notifications.ChannelEmail, Enabled: true}) == nil})
+				return
+			}
 			SendErrorResponse(w, "Integration not configured", http.StatusNotFound)
 			return
 		}
@@ -299,7 +344,7 @@ func TestStudioIntegrationHandler(w http.ResponseWriter, r *http.Request) {
 		password = creds.Password
 	}
 
-	if err := validateKitsuCredentials(integrationId, apiUrl, email, password); err != nil {
+	if err := validateStudioIntegrationCredentials(integrationId, apiUrl, email, password); err != nil {
 		SendErrorResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -362,7 +407,7 @@ func SetStudioIntegrationEnabledHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if ListenerManager != nil {
+	if ListenerManager != nil && !isNotificationIntegration(integrationId) {
 		if payload.Enabled {
 			if err := ListenerManager.Restart(r.Context(), studioIdSingleTenant, integrationId); err != nil {
 				SendErrorResponse(w, "Updated but failed to start listener: "+err.Error(), http.StatusInternalServerError)
@@ -424,8 +469,10 @@ func respondWithIntegrationView(w http.ResponseWriter, db *sqlx.DB, integrationI
 		Configured:      true,
 		Warning:         insecureApiUrlWarning(cfg.ApiUrl),
 	}
-	if ListenerManager != nil {
+	if ListenerManager != nil && !isNotificationIntegration(integrationId) {
 		view.Status = ListenerManager.Status(studioIdSingleTenant, integrationId)
+	} else if isNotificationIntegration(integrationId) && cfg.Enabled {
+		view.Status = "active"
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(view); err != nil {

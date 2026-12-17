@@ -2,9 +2,11 @@ package main
 
 import (
 	"clustta/internal/metadata_service"
+	"clustta/internal/repository"
 	"clustta/internal/utils"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/jmoiron/sqlx"
 	"net/http"
 )
@@ -66,6 +68,30 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
+
+	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
+		projectName := r.PathValue("project")
+		var actor struct {
+			FirstName string `db:"first_name"`
+			LastName  string `db:"last_name"`
+			UserName  string `db:"username"`
+		}
+		_ = ddb.Get(&actor, `SELECT first_name, last_name, username FROM "user" WHERE id = $1`, id)
+		actorName := formatStudioActorName(actor.FirstName, actor.LastName, actor.UserName)
+		if readTx, txErr := db.Beginx(); txErr == nil {
+			for _, patch := range req.Assets {
+				if asset, getErr := repository.GetAsset(readTx, patch.Id); getErr == nil {
+					var assignees []string
+					if asset.AssigneeId != "" {
+						assignees = []string{asset.AssigneeId}
+					}
+					dispatchStudioAssetEvent(ddb, projectName, asset.Id, asset.Name, "", id, actorName, fmt.Sprintf("updated %s", asset.Name), "asset.updated", assignees)
+				}
+			}
+			_ = readTx.Rollback()
+		}
+		_ = ddb.Close()
+	}
 }
 func PatchCollectionsHandler(w http.ResponseWriter, r *http.Request) {
 	id, db, ok := openMutationProject(w, r)

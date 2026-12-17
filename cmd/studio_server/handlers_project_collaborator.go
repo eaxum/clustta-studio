@@ -5,9 +5,11 @@ import (
 	"clustta/internal/repository"
 	"clustta/internal/utils"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -129,12 +131,44 @@ func AddProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("[AddProjectCollaborator] Failed to open studio_users DB at %q: %v", constants.StudioUsersDBPath, err)
 		} else {
+			actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
+			studioName := studioDisplayLabel()
 			for _, userId := range addedUserIds {
 				_, execErr := sudb.Exec("INSERT OR IGNORE INTO studio_project_user (project_name, user_id, added_at) VALUES (?, ?, ?)",
 					projectName, userId, now)
 				if execErr != nil {
 					log.Printf("[AddProjectCollaborator] Failed to insert into studio_project_user (project=%s, user=%s): %v", projectName, userId, execErr)
 				}
+				var addedUser struct {
+					FirstName string `db:"first_name"`
+					LastName  string `db:"last_name"`
+					Username  string `db:"username"`
+				}
+				memberName := "a collaborator"
+				if lookupErr := sudb.Get(&addedUser, `SELECT first_name, last_name, username FROM "user" WHERE id = $1`, userId); lookupErr == nil {
+					if formatted := formatStudioActorName(addedUser.FirstName, addedUser.LastName, addedUser.Username); formatted != "" {
+						memberName = formatted
+					}
+				}
+				notifBody := fmt.Sprintf("%s added you to this project.", actorName)
+				if strings.TrimSpace(body.Role) != "" {
+					notifBody = fmt.Sprintf("%s added you as %s.", actorName, body.Role)
+				}
+				_ = recordStudioDashboardActivity(sudb, studioActivityItem{
+					Type:        "collaborator.added",
+					StudioID:    CONFIG.InstallationID,
+					StudioName:  studioName,
+					ProjectID:   projectName,
+					ProjectName: projectName,
+					ActorID:     authUser.Id,
+					ActorName:   actorName,
+					Summary:     fmt.Sprintf("added %s to %s", memberName, projectName),
+				})
+				_ = createStudioDashboardNotification(sudb, userId, studioNotificationItem{
+					Kind:  "project_collaborator",
+					Title: fmt.Sprintf("Added to %s", projectName),
+					Body:  notifBody,
+				})
 			}
 			sudb.Close()
 		}

@@ -8,6 +8,7 @@ import (
 	"clustta/internal/email_service"
 	"clustta/internal/metadata_service"
 	"clustta/internal/repository"
+	repomodels "clustta/internal/repository/models"
 	"clustta/internal/repository/repositorypb"
 	"clustta/internal/repository/sync_service"
 	"clustta/internal/server/oidc_service"
@@ -268,11 +269,16 @@ type StudioInfoResponse struct {
 	Capabilities  StudioCapabilitiesResponse `json:"capabilities"`
 }
 
+type DashboardCapabilities struct {
+	FeedV1 bool `json:"feed_v1"`
+}
+
 type StudioCapabilitiesResponse struct {
 	ProjectStorage ProjectStorageCapabilities `json:"project_storage"`
 	Server         extensions.Snapshot        `json:"server"`
 	Authentication AuthenticationCapabilities `json:"authentication"`
 	Mail           MailCapabilities           `json:"mail"`
+	Dashboard      DashboardCapabilities      `json:"dashboard"`
 }
 
 type MailCapabilities struct {
@@ -322,6 +328,7 @@ func GetStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 			Server:         extensions.NormalizeSnapshot(studioExtension.Snapshot()),
 			Authentication: studioAuthenticationCapabilities(),
 			Mail:           MailCapabilities{Configured: email_service.IsConfigured()},
+			Dashboard:      DashboardCapabilities{FeedV1: true},
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -436,6 +443,7 @@ func UpdateStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 			Server:         extensions.NormalizeSnapshot(studioExtension.Snapshot()),
 			Authentication: studioAuthenticationCapabilities(),
 			Mail:           MailCapabilities{Configured: email_service.IsConfigured()},
+			Dashboard:      DashboardCapabilities{FeedV1: true},
 		},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -709,6 +717,21 @@ func PostProjectHandler(
 	}
 	dbConn.Close()
 	projectInfo.StorageMode = payload.StorageMode
+
+	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
+		actorName := formatStudioActorName(user.FirstName, user.LastName, user.Username)
+		_ = recordStudioDashboardActivity(ddb, studioActivityItem{
+			Type:        "project.created",
+			StudioID:    CONFIG.InstallationID,
+			StudioName:  studioDisplayLabel(),
+			ProjectID:   projectName,
+			ProjectName: projectName,
+			ActorID:     user.Id,
+			ActorName:   actorName,
+			Summary:     fmt.Sprintf("created project %s", projectName),
+		})
+		_ = ddb.Close()
+	}
 
 	objJson, _ := json.Marshal(projectInfo)
 	w.Write(objJson)
@@ -1338,6 +1361,64 @@ func PostDataHandler(
 	}
 	utils.RunPassiveCheckpoint(db)
 
+	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
+		actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
+		if len(requestData.AssetsCheckpoints) > 0 {
+			assetByID := make(map[string]repomodels.Asset, len(requestData.Assets))
+			for _, a := range requestData.Assets {
+				assetByID[a.Id] = a
+			}
+			var readTx *sqlx.Tx
+			if txObj, txErr := db.Beginx(); txErr == nil {
+				readTx = txObj
+			}
+			notifiedAssets := 0
+			for _, cp := range requestData.AssetsCheckpoints {
+				if cp.Trashed || notifiedAssets >= 5 {
+					continue
+				}
+				assetName := cp.AssetId
+				var assigneeIDs []string
+				if a, okA := assetByID[cp.AssetId]; okA {
+					if a.Name != "" {
+						assetName = a.Name
+					}
+					if a.AssigneeId != "" {
+						assigneeIDs = []string{a.AssigneeId}
+					}
+				} else if readTx != nil {
+					if fetched, getErr := repository.GetAsset(readTx, cp.AssetId); getErr == nil {
+						if fetched.Name != "" {
+							assetName = fetched.Name
+						}
+						if fetched.AssigneeId != "" {
+							assigneeIDs = []string{fetched.AssigneeId}
+						}
+					}
+				}
+				summary := fmt.Sprintf("created checkpoint v%d for %s", cp.VersionNumber, assetName)
+				dispatchStudioAssetEvent(ddb, project, cp.AssetId, assetName, cp.Id, authUser.Id, actorName, summary, "checkpoint.created", assigneeIDs)
+				notifiedAssets++
+			}
+			if readTx != nil {
+				_ = readTx.Rollback()
+			}
+		} else if len(requestData.Assets) > 0 {
+			for _, a := range requestData.Assets {
+				if a.Trashed || a.Name == "" {
+					continue
+				}
+				var assigneeIDs []string
+				if a.AssigneeId != "" {
+					assigneeIDs = []string{a.AssigneeId}
+				}
+				dispatchStudioAssetEvent(ddb, project, a.Id, a.Name, "", authUser.Id, actorName, fmt.Sprintf("updated %s", a.Name), "asset.updated", assigneeIDs)
+				break
+			}
+		}
+		_ = ddb.Close()
+	}
+
 	// Notify integration listeners when sync touched integration_project rows
 	// so they reconcile within seconds instead of waiting for the next tick.
 	if ListenerManager != nil && len(requestData.IntegrationProjects) > 0 {
@@ -1425,6 +1506,24 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "Error committing status changes", http.StatusInternalServerError)
 		return
+	}
+
+	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
+		actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
+		if readTx, txErr := dbConn.Beginx(); txErr == nil {
+			for _, item := range body.Assets {
+				if asset, getErr := repository.GetAsset(readTx, item.AssetId); getErr == nil {
+					var assigneeIDs []string
+					if asset.AssigneeId != "" {
+						assigneeIDs = []string{asset.AssigneeId}
+					}
+					summary := fmt.Sprintf("changed status of %s", asset.Name)
+					dispatchStudioAssetEvent(ddb, project, asset.Id, asset.Name, "", authUser.Id, actorName, summary, "status.changed", assigneeIDs)
+				}
+			}
+			_ = readTx.Rollback()
+		}
+		_ = ddb.Close()
 	}
 
 	w.Header().Set("Content-Type", "application/json")

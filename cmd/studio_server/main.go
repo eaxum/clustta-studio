@@ -342,6 +342,9 @@ func startServer(serverType string) {
 	if err := initMailService(); err != nil {
 		log.Printf("Warning: Could not initialize mail service: %v", err)
 	}
+	if strings.TrimSpace(CONFIG.StudioUsersDB) != "" {
+		startStudioDashboardRetentionWorker(context.Background())
+	}
 
 	if err := studioExtension.Initialize(context.Background(), extensions.Environment{
 		InstallationID: CONFIG.InstallationID,

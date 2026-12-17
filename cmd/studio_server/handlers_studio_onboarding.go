@@ -315,6 +315,20 @@ func AddStudioUserHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = GetUsers()
+		actorName := formatStudioActorName(requestingUser.FirstName, requestingUser.LastName, requestingUser.Username)
+		_ = recordStudioDashboardActivity(db, studioActivityItem{
+			Type:       "member.added",
+			StudioID:   CONFIG.InstallationID,
+			StudioName: studioDisplayLabel(),
+			ActorID:    requestingUser.Id,
+			ActorName:  actorName,
+			Summary:    fmt.Sprintf("re-added %s to %s", formatStudioActorName(existing.FirstName, existing.LastName, existing.Username), studioDisplayLabel()),
+		})
+		_ = createStudioDashboardNotification(db, existing.ID, studioNotificationItem{
+			Kind:  "studio_invite",
+			Title: fmt.Sprintf("Welcome back to %s", studioDisplayLabel()),
+			Body:  fmt.Sprintf("%s restored your access as %s.", actorName, roleName),
+		})
 		reactivated := models.StudioUserInfo{
 			Id:         existing.ID,
 			FirstName:  existing.FirstName,

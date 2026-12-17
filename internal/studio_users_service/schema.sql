@@ -141,3 +141,67 @@ CREATE TABLE IF NOT EXISTS studio_mail_config (
 );
 
 INSERT OR IGNORE INTO studio_mail_config (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS user_activity (
+    id TEXT PRIMARY KEY NOT NULL,
+    type TEXT NOT NULL,
+    studio_id TEXT NOT NULL DEFAULT '',
+    studio_name TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL DEFAULT '',
+    project_name TEXT NOT NULL DEFAULT '',
+    asset_id TEXT NOT NULL DEFAULT '',
+    checkpoint_id TEXT NOT NULL DEFAULT '',
+    actor_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_activity_actor_created ON user_activity (actor_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_user_activity_studio_created ON user_activity (studio_id, created_at);
+
+CREATE TABLE IF NOT EXISTS user_notification (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    action_url TEXT NOT NULL DEFAULT '',
+    read_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notification_user_created ON user_notification (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS user_contribution_daily (
+    user_id TEXT NOT NULL,
+    studio_id TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL DEFAULT '',
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, studio_id, project_id, day)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_contribution_daily_user_day ON user_contribution_daily (user_id, day);
+
+CREATE TABLE IF NOT EXISTS user_notification_channel (
+    user_id TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    external_handle TEXT NOT NULL DEFAULT '',
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    event_mask TEXT NOT NULL DEFAULT 'all',
+    verification_code TEXT NOT NULL DEFAULT '',
+    verification_expires_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS asset_subscription (
+    project_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    muted BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, asset_id, user_id)
+);
