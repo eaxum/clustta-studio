@@ -1,6 +1,8 @@
 package main
 
 import (
+	"clustta/internal/metadata_service"
+	"clustta/internal/utils"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -181,6 +183,12 @@ func TestDashboardStudioRetentionBackfillSubscriptionsAndBot(t *testing.T) {
 	// 4. Asset subscriptions + dispatch excluding actor
 	u1 := UserInfo{Id: "u1", Email: "u1@example.com", FirstName: "U", LastName: "One", Username: "u1"}
 	u2 := UserInfo{Id: "u2", Email: "u2@example.com", FirstName: "U", LastName: "Two", Username: "u2"}
+	if err := ensureStudioProjectRegistry(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO studio_project_user (project_name, user_id, added_at) VALUES ('FilmA', $1, 1)`, u2.Id); err != nil {
+		t.Fatalf("register subscribed collaborator: %v", err)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/me/subscriptions/{project_id}/{asset_id}", SaveStudioAssetSubscriptionHandler)
 	mux.HandleFunc("PUT /studio/integrations/{studio_id}/{integration_id}", SaveStudioIntegrationHandler)
@@ -194,7 +202,9 @@ func TestDashboardStudioRetentionBackfillSubscriptionsAndBot(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("save subscription status=%d: %s", rr.Code, rr.Body.String())
 	}
-	dispatchStudioAssetEvent(db, "FilmA", "asset-1", "hero", "cp-9", u1.Id, "U One", "checkpointed hero", "checkpoint.created", []string{u1.Id})
+	dispatchStudioAssetEvent(db, "FilmA", u1.Id, "U One", metadata_service.AssetActivityEvent{
+		AssetID: "asset-1", AssetName: "hero", CheckpointID: "cp-9", Summary: "checkpointed hero", Kind: "checkpoint.created", AssigneeIDs: []string{u1.Id},
+	})
 	var u2Notifs, u1Notifs int
 	_ = db.Get(&u2Notifs, `SELECT COUNT(*) FROM user_notification WHERE user_id = $1 AND kind = 'checkpoint.created'`, u2.Id)
 	_ = db.Get(&u1Notifs, `SELECT COUNT(*) FROM user_notification WHERE user_id = $1 AND kind = 'checkpoint.created'`, u1.Id)
@@ -298,4 +308,150 @@ func TestDashboardStudioRetentionBackfillSubscriptionsAndBot(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"verified":true`) {
 		t.Fatalf("confirm status=%d body=%s", rr.Code, rr.Body.String())
 	}
+}
+
+func TestDashboardAssetAudience(t *testing.T) {
+
+	actor, projectID := "actor", "FilmA"
+	setupStudioDashboardTestDB(t)
+	db, err := openStudioDashboardDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS "user" (id TEXT PRIMARY KEY, email TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureStudioProjectRegistry(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []string{"assigned", "watcher", "muted", "disabled", "unrelated"} {
+		if _, err := db.Exec(`INSERT INTO "user" (id, email) VALUES ($1, $1 || '@example.com')`, uid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO studio_project_user (project_name, user_id, added_at) VALUES ($1, $2, 1)`, projectID, uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, sub := range []struct {
+		user, project string
+		muted         bool
+	}{
+		{"watcher", projectID, false}, {"muted", projectID, true}, {"disabled", projectID, false},
+		{actor, projectID, false}, {"outside", projectID, false}, {"wrong-project", "other-project", false},
+	} {
+		if _, err := db.Exec(`INSERT INTO asset_subscription (project_id, asset_id, user_id, muted, created_at) VALUES ($1, 'asset', $2, $3, '2026-01-01')`, sub.project, sub.user, sub.muted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO user_notification_channel (user_id, channel, enabled, updated_at) VALUES ('disabled', 'in_app', FALSE, '2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	CONFIG.ProjectsDir = t.TempDir()
+	projectPath, err := safeProjectPath(CONFIG.ProjectsDir, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectDB, err := utils.OpenDb(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer projectDB.Close()
+	if _, err := projectDB.Exec("CREATE TABLE asset (id TEXT PRIMARY KEY, assignee_id TEXT); INSERT INTO asset VALUES ('asset', 'assigned')"); err != nil {
+		t.Fatal(err)
+	}
+	dispatchStudioAssetEvent(db, projectID, actor, "James", metadata_service.AssetActivityEvent{
+		AssetID: "asset", AssetName: "Modelling", Kind: "asset.updated", Summary: "assigned Modelling to Sarah",
+		AssigneeIDs: []string{"assigned", "muted", actor, "outside"}, AssignedUserID: "assigned", AssignedSummary: "assigned Modelling to you",
+	})
+	for _, tc := range []struct {
+		user                   string
+		activity, notification bool
+		summary                string
+	}{
+		{"assigned", true, true, "assigned Modelling to you"},
+		{"watcher", true, true, "assigned Modelling to Sarah"},
+		{"disabled", true, false, "assigned Modelling to Sarah"},
+		{"muted", false, false, ""}, {actor, false, false, ""},
+		{"unrelated", false, false, ""}, {"outside", false, false, ""}, {"wrong-project", false, false, ""},
+	} {
+		t.Run(tc.user, func(t *testing.T) {
+			reply := httptest.NewRecorder()
+			GetStudioActivityHandler(reply, withStudioUser(httptest.NewRequest(http.MethodGet, "/v1/activity", nil), UserInfo{Id: tc.user}))
+			if reply.Code != http.StatusOK {
+				t.Fatalf("activity status %d: %s", reply.Code, reply.Body.String())
+			}
+			var activity struct {
+				Items []studioActivityItem `json:"items"`
+			}
+			if err := json.Unmarshal(reply.Body.Bytes(), &activity); err != nil {
+				t.Fatal(err)
+			}
+			if (len(activity.Items) == 1) != tc.activity || len(activity.Items) > 1 {
+				t.Fatalf("activity = %+v", activity.Items)
+			}
+			reply = httptest.NewRecorder()
+			GetStudioNotificationsHandler(reply, withStudioUser(httptest.NewRequest(http.MethodGet, "/v1/me/notifications", nil), UserInfo{Id: tc.user}))
+			if reply.Code != http.StatusOK {
+				t.Fatalf("notifications status %d: %s", reply.Code, reply.Body.String())
+			}
+			var notifications struct {
+				Items []studioNotificationItem `json:"items"`
+			}
+			if err := json.Unmarshal(reply.Body.Bytes(), &notifications); err != nil {
+				t.Fatal(err)
+			}
+			if (len(notifications.Items) == 1) != tc.notification || len(notifications.Items) > 1 {
+				t.Fatalf("notifications = %+v", notifications.Items)
+			}
+			if tc.activity && activity.Items[0].Summary != tc.summary {
+				t.Fatalf("summary = %q", activity.Items[0].Summary)
+			}
+			if tc.notification {
+				if notifications.Items[0].Body != "James "+tc.summary || activity.Items[0].NotificationID != notifications.Items[0].ID {
+					t.Fatalf("unmatched notification: %+v, activity: %+v", notifications.Items[0], activity.Items[0])
+				}
+			}
+		})
+	}
+
+	assertActivity := func(userID string, visible bool) {
+		t.Helper()
+		items, err := loadRelevantStudioActivity(context.Background(), db, userID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(items) == 1) != visible {
+			t.Fatalf("user %s: expected visibility %v, got %+v", userID, visible, items)
+		}
+	}
+	if _, err := projectDB.Exec("UPDATE asset SET assignee_id = 'unrelated' WHERE id = 'asset'"); err != nil {
+		t.Fatal(err)
+	}
+	assertActivity("assigned", false)
+	assertActivity("unrelated", true)
+	// A full page of newer unrelated events must not hide the relevant event.
+	if _, err := db.Exec(`
+		WITH RECURSIVE counter(n) AS (
+			SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n < $1
+		)
+		INSERT INTO user_activity (id, type, studio_id, project_id, asset_id, actor_id, created_at)
+		SELECT 'unrelated-' || n, 'asset.updated', $2, $3, 'other-asset', $4, '2099-01-01' FROM counter
+	`, maxStudioDashboardLimit, CONFIG.InstallationID, projectID, actor); err != nil {
+		t.Fatal(err)
+	}
+	assertActivity("unrelated", true)
+	if _, err := db.Exec("DELETE FROM asset_subscription WHERE project_id = $1 AND user_id = 'watcher'", projectID); err != nil {
+		t.Fatal(err)
+	}
+	assertActivity("watcher", false)
+	if _, err := db.Exec("INSERT INTO asset_subscription (project_id, asset_id, user_id, muted, created_at) VALUES ($1, 'asset', 'watcher', FALSE, '2026-01-01')", projectID); err != nil {
+		t.Fatal(err)
+	}
+	assertActivity("watcher", true)
+	if _, err := db.Exec("DELETE FROM studio_project_user WHERE project_name = $1 AND user_id = 'watcher'", projectID); err != nil {
+		t.Fatal(err)
+	}
+	assertActivity("watcher", false)
 }

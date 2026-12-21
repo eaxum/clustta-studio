@@ -1,0 +1,325 @@
+package metadata_service
+
+import (
+	"clustta/internal/repository"
+	"clustta/internal/repository/models"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/jmoiron/sqlx"
+)
+
+const (
+	AssetUpdatedEvent           = "asset.updated"
+	StatusChangedEvent          = "status.changed"
+	CheckpointCreatedEvent      = "checkpoint.created"
+	maxSyncCheckpointActivities = 5
+)
+
+type AssetActivityEvent struct {
+	AssetID         string
+	AssetName       string
+	CheckpointID    string
+	AssigneeIDs     []string
+	Kind            string
+	Summary         string
+	AssignedUserID  string
+	AssignedSummary string
+}
+
+func (event AssetActivityEvent) SummaryFor(userID string) string {
+	if userID != "" && userID == event.AssignedUserID && event.AssignedSummary != "" {
+		return event.AssignedSummary
+	}
+	return event.Summary
+}
+
+type assetActivityState struct {
+	ID              string `db:"id"`
+	Name            string `db:"name"`
+	StatusID        string `db:"status_id"`
+	StatusName      string `db:"status_name"`
+	StatusShortName string `db:"status_short_name"`
+	AssigneeID      string `db:"assignee_id"`
+	AssigneeName    string `db:"assignee_name"`
+	AssetTypeID     string `db:"asset_type_id"`
+	AssetTypeName   string `db:"asset_type_name"`
+	CollectionID    string `db:"collection_id"`
+	CollectionName  string `db:"collection_name"`
+	IsResource      bool   `db:"is_resource"`
+	Trashed         bool   `db:"trashed"`
+	Description     string `db:"description"`
+	Extension       string `db:"extension"`
+	IsLink          bool   `db:"is_link"`
+	Pointer         string `db:"pointer"`
+	PreviewID       string `db:"preview_id"`
+}
+
+type AssetActivitySnapshot struct {
+	ids    []string
+	states map[string]assetActivityState
+}
+
+type SyncActivitySnapshot struct {
+	assets        AssetActivitySnapshot
+	checkpointIDs []string
+}
+
+func readAssetActivity(tx *sqlx.Tx, id string) (assetActivityState, error) {
+	var state assetActivityState
+	err := tx.Get(&state, `
+		SELECT a.id, a.name, a.status_id, COALESCE(s.name, '') AS status_name, COALESCE(s.short_name, '') AS status_short_name,
+		       a.assignee_id, COALESCE(NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), ''), u.username, '') AS assignee_name,
+		       a.asset_type_id, COALESCE(t.name, '') AS asset_type_name,
+		       a.collection_id, COALESCE(NULLIF(TRIM(c.collection_path, '/'), ''), c.name, '') AS collection_name,
+		       a.is_resource, a.trashed, a.description, a.extension, a.is_link, a.pointer, a.preview_id
+		FROM asset a
+		LEFT JOIN status s ON s.id = a.status_id
+		LEFT JOIN "user" u ON u.id = a.assignee_id
+		LEFT JOIN asset_type t ON t.id = a.asset_type_id
+		LEFT JOIN collection c ON c.id = a.collection_id
+		WHERE a.id = ?`, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return assetActivityState{}, nil
+	}
+	return state, err
+}
+
+func CaptureAssetPatchActivity(tx *sqlx.Tx, req AssetRequest) AssetActivitySnapshot {
+	ids := make([]string, 0, len(req.Assets))
+	for _, patch := range req.Assets {
+		ids = append(ids, patch.Id)
+	}
+	return captureAssetActivity(tx, ids)
+}
+
+func captureAssetActivity(tx *sqlx.Tx, ids []string) AssetActivitySnapshot {
+	snapshot := AssetActivitySnapshot{states: make(map[string]assetActivityState, len(ids))}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, captured := snapshot.states[id]; captured {
+			continue
+		}
+		state, err := readAssetActivity(tx, id)
+		if err != nil {
+			log.Printf("capture asset activity %s: %v", id, err)
+			continue
+		}
+		snapshot.ids = append(snapshot.ids, id)
+		snapshot.states[id] = state
+	}
+	return snapshot
+}
+
+func CaptureSyncActivity(tx *sqlx.Tx, assets []models.Asset, checkpoints []models.Checkpoint, tombs []repository.Tomb) SyncActivitySnapshot {
+	ids := make([]string, 0, len(assets))
+	for _, asset := range assets {
+		ids = append(ids, asset.Id)
+	}
+	for _, tomb := range tombs {
+		if tomb.TableName == "asset" {
+			ids = append(ids, tomb.Id)
+		}
+	}
+	snapshot := SyncActivitySnapshot{assets: captureAssetActivity(tx, ids)}
+	seen := make(map[string]bool)
+	for _, checkpoint := range checkpoints {
+		if checkpoint.Id == "" || seen[checkpoint.Id] || checkpoint.Trashed {
+			continue
+		}
+		seen[checkpoint.Id] = true
+		var exists bool
+		if err := tx.Get(&exists, `SELECT EXISTS(SELECT 1 FROM asset_checkpoint WHERE id = ?)`, checkpoint.Id); err != nil {
+			log.Printf("capture checkpoint activity %s: %v", checkpoint.Id, err)
+			continue
+		}
+		if !exists {
+			snapshot.checkpointIDs = append(snapshot.checkpointIDs, checkpoint.Id)
+		}
+	}
+	return snapshot
+}
+
+func (snapshot AssetActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
+	var events []AssetActivityEvent
+	for _, id := range snapshot.ids {
+		before := snapshot.states[id]
+		after, err := readAssetActivity(tx, id)
+		if err != nil {
+			log.Printf("read updated asset activity %s: %v", id, err)
+			continue
+		}
+		summary := assetActivitySummary(before, after, false)
+		if summary == "" {
+			continue
+		}
+		asset := after
+		if after.ID == "" {
+			asset = before
+		}
+		event := AssetActivityEvent{
+			AssetID: asset.ID, AssetName: asset.Name, Kind: AssetUpdatedEvent,
+			Summary: summary, AssigneeIDs: activityAssignees(after.AssigneeID),
+		}
+		if before.StatusID != after.StatusID && summary == statusActivitySummary(after) {
+			event.Kind = StatusChangedEvent
+		}
+		if after.AssigneeID != "" && before.AssigneeID != after.AssigneeID {
+			event.AssignedUserID = after.AssigneeID
+			event.AssignedSummary = assetActivitySummary(before, after, true)
+		}
+		events = append(events, event)
+	}
+	return events
+}
+
+func (snapshot SyncActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
+	var events []AssetActivityEvent
+	for _, id := range snapshot.checkpointIDs {
+		if len(events) >= maxSyncCheckpointActivities {
+			break
+		}
+		var checkpoint struct {
+			AssetID string `db:"asset_id"`
+			Version int    `db:"version_number"`
+			Trashed bool   `db:"trashed"`
+		}
+		err := tx.Get(&checkpoint, `SELECT asset_id, version_number, trashed FROM asset_checkpoint WHERE id = ?`, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			log.Printf("read new checkpoint activity %s: %v", id, err)
+			continue
+		}
+		if checkpoint.Trashed {
+			continue
+		}
+		asset, err := readAssetActivity(tx, checkpoint.AssetID)
+		if err != nil {
+			log.Printf("read checkpoint asset activity %s: %v", checkpoint.AssetID, err)
+			continue
+		}
+		if asset.ID == "" || asset.Trashed {
+			continue
+		}
+		events = append(events, AssetActivityEvent{
+			AssetID: asset.ID, AssetName: asset.Name, CheckpointID: id, Kind: CheckpointCreatedEvent,
+			Summary:     fmt.Sprintf("created checkpoint v%d for %s", checkpoint.Version, asset.Name),
+			AssigneeIDs: activityAssignees(asset.AssigneeID),
+		})
+	}
+	return append(events, snapshot.assets.Events(tx)...)
+}
+
+func activityAssignees(id string) []string {
+	if id == "" {
+		return nil
+	}
+	return []string{id}
+}
+
+func activityLabel(name, fallback string) string {
+	if name != "" {
+		return name
+	}
+	return fallback
+}
+
+func collectionActivityLabel(asset assetActivityState) string {
+	if asset.CollectionID == "" {
+		return "project root"
+	}
+	return activityLabel(asset.CollectionName, "unknown collection")
+}
+
+func assetActivitySummary(before, after assetActivityState, forAssignee bool) string {
+	if after.ID == "" {
+		if before.ID == "" {
+			return ""
+		}
+		return fmt.Sprintf("deleted %s", before.Name)
+	}
+	if before.ID == "" {
+		if after.Trashed {
+			return ""
+		}
+		summary := fmt.Sprintf("created %s in %s", after.Name, collectionActivityLabel(after))
+		if after.AssigneeID != "" {
+			summary += " and " + assignmentActivitySummary(before, after, forAssignee)
+		}
+		return summary
+	}
+
+	name := after.Name
+	var changes []string
+	if before.Name != after.Name {
+		changes = append(changes, fmt.Sprintf("renamed %s to %s", before.Name, name))
+	}
+	if before.CollectionID != after.CollectionID {
+		changes = append(changes, fmt.Sprintf("moved %s from %s to %s", name, collectionActivityLabel(before), collectionActivityLabel(after)))
+	}
+	if before.StatusID != after.StatusID {
+		changes = append(changes, statusActivitySummary(after))
+	}
+	if before.AssigneeID != after.AssigneeID {
+		changes = append(changes, assignmentActivitySummary(before, after, forAssignee))
+	}
+	if before.AssetTypeID != after.AssetTypeID {
+		changes = append(changes, fmt.Sprintf("changed asset type of %s from %s to %s", name,
+			activityLabel(before.AssetTypeName, "unknown type"), activityLabel(after.AssetTypeName, "unknown type")))
+	}
+	if before.IsResource != after.IsResource {
+		if after.IsResource {
+			changes = append(changes, fmt.Sprintf("changed %s from task to resource", name))
+		} else {
+			changes = append(changes, fmt.Sprintf("changed %s from resource to task", name))
+		}
+	}
+	if before.Trashed != after.Trashed {
+		if after.Trashed {
+			changes = append(changes, fmt.Sprintf("moved %s to trash", name))
+		} else {
+			changes = append(changes, fmt.Sprintf("restored %s", name))
+		}
+	}
+	if before.Description != after.Description {
+		changes = append(changes, fmt.Sprintf("updated description of %s", name))
+	}
+	if before.Extension != after.Extension {
+		changes = append(changes, fmt.Sprintf("changed file extension of %s", name))
+	}
+	if before.IsLink != after.IsLink || before.Pointer != after.Pointer {
+		changes = append(changes, fmt.Sprintf("updated link for %s", name))
+	}
+	if before.PreviewID != after.PreviewID {
+		changes = append(changes, fmt.Sprintf("updated preview of %s", name))
+	}
+	return strings.Join(changes, " and ")
+}
+
+func statusActivitySummary(asset assetActivityState) string {
+	status := strings.ToUpper(activityLabel(asset.StatusShortName, activityLabel(asset.StatusName, "unknown status")))
+	status = strings.NewReplacer("[", "", "]", "").Replace(status)
+	return fmt.Sprintf("changed the status of %s to [%s]", asset.Name, status)
+}
+
+func assignmentActivitySummary(before, after assetActivityState, forAssignee bool) string {
+	previous := activityLabel(before.AssigneeName, "previous assignee")
+	current := activityLabel(after.AssigneeName, "new assignee")
+	if after.AssigneeID == "" {
+		return fmt.Sprintf("removed %s as assignee of %s", previous, after.Name)
+	}
+	if forAssignee {
+		return fmt.Sprintf("assigned %s to you", after.Name)
+	}
+	if before.AssigneeID == "" {
+		return fmt.Sprintf("assigned %s to %s", after.Name, current)
+	}
+	return fmt.Sprintf("changed assignee of %s from %s to %s", after.Name, previous, current)
+}

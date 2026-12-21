@@ -2,11 +2,9 @@ package main
 
 import (
 	"clustta/internal/metadata_service"
-	"clustta/internal/repository"
 	"clustta/internal/utils"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/jmoiron/sqlx"
 	"log"
 	"net/http"
@@ -58,11 +56,13 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	activityBefore := metadata_service.CaptureAssetPatchActivity(tx, req)
 	out, e := metadata_service.ApplyAssets(tx, id, req)
 	if e != nil {
 		writeMutationError(w, e)
 		return
 	}
+	activityEvents := activityBefore.Events(tx)
 	if e = tx.Commit(); e != nil {
 		http.Error(w, "Internal server error", 500)
 		return
@@ -82,17 +82,8 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = ddb.Get(&actor, `SELECT first_name, last_name, username FROM "user" WHERE id = $1`, id)
 		actorName := formatStudioActorName(actor.FirstName, actor.LastName, actor.UserName)
-		if readTx, txErr := db.Beginx(); txErr == nil {
-			for _, patch := range req.Assets {
-				if asset, getErr := repository.GetAsset(readTx, patch.Id); getErr == nil {
-					var assignees []string
-					if asset.AssigneeId != "" {
-						assignees = []string{asset.AssigneeId}
-					}
-					dispatchStudioAssetEvent(ddb, projectName, asset.Id, asset.Name, "", id, actorName, fmt.Sprintf("updated %s", asset.Name), "asset.updated", assignees)
-				}
-			}
-			_ = readTx.Rollback()
+		for _, event := range activityEvents {
+			dispatchStudioAssetEvent(ddb, projectName, id, actorName, event)
 		}
 		_ = ddb.Close()
 	}

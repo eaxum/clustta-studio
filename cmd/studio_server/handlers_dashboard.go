@@ -3,8 +3,10 @@ package main
 import (
 	"clustta/internal/cryptoutil"
 	"clustta/internal/email_service"
+	"clustta/internal/metadata_service"
 	"clustta/internal/notifications"
 	"clustta/internal/server/studio_integration_service"
+	"clustta/internal/utils"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -39,18 +41,19 @@ const (
 )
 
 type studioActivityItem struct {
-	ID           string `db:"id" json:"id"`
-	Type         string `db:"type" json:"type"`
-	StudioID     string `db:"studio_id" json:"studio_id"`
-	StudioName   string `db:"studio_name" json:"studio_name"`
-	ProjectID    string `db:"project_id" json:"project_id"`
-	ProjectName  string `db:"project_name" json:"project_name"`
-	AssetID      string `db:"asset_id" json:"asset_id"`
-	CheckpointID string `db:"checkpoint_id" json:"checkpoint_id"`
-	ActorID      string `db:"actor_id" json:"actor_id"`
-	ActorName    string `db:"actor_name" json:"actor_name"`
-	Summary      string `db:"summary" json:"summary"`
-	CreatedAt    string `db:"created_at" json:"created_at"`
+	ID             string `db:"id" json:"id"`
+	Type           string `db:"type" json:"type"`
+	StudioID       string `db:"studio_id" json:"studio_id"`
+	StudioName     string `db:"studio_name" json:"studio_name"`
+	ProjectID      string `db:"project_id" json:"project_id"`
+	ProjectName    string `db:"project_name" json:"project_name"`
+	AssetID        string `db:"asset_id" json:"asset_id"`
+	CheckpointID   string `db:"checkpoint_id" json:"checkpoint_id"`
+	ActorID        string `db:"actor_id" json:"actor_id"`
+	ActorName      string `db:"actor_name" json:"actor_name"`
+	Summary        string `db:"summary" json:"summary"`
+	CreatedAt      string `db:"created_at" json:"created_at"`
+	NotificationID string `db:"notification_id" json:"notification_id,omitempty"`
 }
 
 type studioContributionDay struct {
@@ -203,7 +206,7 @@ func studioDayFromRFC3339(ts string) string {
 	return time.Now().UTC().Format("2006-01-02")
 }
 
-func incrementStudioContributionDaily(db *sqlx.DB, userID, studioID, projectID, day string, delta int) error {
+func incrementStudioContributionDaily(db sqlx.Execer, userID, studioID, projectID, day string, delta int) error {
 	if userID == "" || day == "" || delta == 0 {
 		return nil
 	}
@@ -239,14 +242,22 @@ func recordStudioDashboardActivity(db *sqlx.DB, item studioActivityItem) error {
 	if item.CreatedAt == "" {
 		item.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	if _, err := db.Exec(`
+	tx, err := db.Beginx()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
 		INSERT INTO user_activity (
 			id, type, studio_id, studio_name, project_id, project_name, asset_id, checkpoint_id, actor_id, actor_name, summary, created_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	`, item.ID, item.Type, item.StudioID, item.StudioName, item.ProjectID, item.ProjectName, item.AssetID, item.CheckpointID, item.ActorID, item.ActorName, item.Summary, item.CreatedAt); err != nil {
 		return err
 	}
-	return incrementStudioContributionDaily(db, item.ActorID, item.StudioID, item.ProjectID, studioDayFromRFC3339(item.CreatedAt), 1)
+	if err := incrementStudioContributionDaily(tx, item.ActorID, item.StudioID, item.ProjectID, studioDayFromRFC3339(item.CreatedAt), 1); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func createStudioDashboardNotification(db *sqlx.DB, userID string, item studioNotificationItem) error {
@@ -499,39 +510,33 @@ func loadStudioNotificationExtensionConfigs(db *sqlx.DB) map[string]notification
 }
 
 func resolveStudioAssetRecipients(db *sqlx.DB, projectID, assetID, actorID string, assigneeIDs []string) []string {
-	recipients := make(map[string]bool)
+	if projectID == "" || assetID == "" {
+		return nil
+	}
+	assignees := make(map[string]bool, len(assigneeIDs))
 	for _, uid := range assigneeIDs {
-		uid = strings.TrimSpace(uid)
-		if uid != "" && uid != actorID {
-			recipients[uid] = true
+		assignees[strings.TrimSpace(uid)] = true
+	}
+	var members []struct {
+		UserID  string `db:"user_id"`
+		Watched bool   `db:"watched"`
+	}
+	if err := db.Select(&members, `
+		SELECT spu.user_id, CASE WHEN sub.user_id IS NOT NULL THEN TRUE ELSE FALSE END AS watched
+		FROM studio_project_user spu
+		LEFT JOIN asset_subscription sub ON sub.project_id = $1 AND sub.asset_id = $2 AND sub.user_id = spu.user_id
+		WHERE spu.project_name = $1 AND spu.user_id <> $3 AND COALESCE(sub.muted, FALSE) = FALSE
+	`, projectID, assetID, actorID); err != nil {
+		log.Printf("resolve asset recipients: %v", err)
+		return nil
+	}
+	recipients := make([]string, 0, len(members))
+	for _, member := range members {
+		if member.UserID != "" && (member.Watched || assignees[member.UserID]) {
+			recipients = append(recipients, member.UserID)
 		}
 	}
-	if assetID != "" {
-		type subRow struct {
-			UserID string `db:"user_id"`
-			Muted  bool   `db:"muted"`
-		}
-		var rows []subRow
-		if err := db.Select(&rows, `
-			SELECT user_id, muted FROM asset_subscription WHERE asset_id = $1
-		`, assetID); err == nil {
-			for _, r := range rows {
-				if r.UserID == actorID {
-					continue
-				}
-				if r.Muted {
-					delete(recipients, r.UserID)
-				} else {
-					recipients[r.UserID] = true
-				}
-			}
-		}
-	}
-	out := make([]string, 0, len(recipients))
-	for uid := range recipients {
-		out = append(out, uid)
-	}
-	return out
+	return recipients
 }
 
 func buildStudioAssetActionURL(studioID, projectID, assetID, checkpointID string) string {
@@ -552,9 +557,8 @@ func buildStudioAssetActionURL(studioID, projectID, assetID, checkpointID string
 
 func dispatchStudioAssetEvent(
 	db *sqlx.DB,
-	projectID, assetID, assetName, checkpointID, actorID, actorName, summary string,
-	eventType string,
-	assigneeIDs []string,
+	projectID, actorID, actorName string,
+	event metadata_service.AssetActivityEvent,
 ) {
 	if db == nil {
 		return
@@ -565,50 +569,50 @@ func dispatchStudioAssetEvent(
 	}
 	studioID := CONFIG.InstallationID
 	studioName := studioDisplayLabel()
-	_ = recordStudioDashboardActivity(db, studioActivityItem{
-		Type:         eventType,
-		StudioID:     studioID,
-		StudioName:   studioName,
-		ProjectID:    projectID,
-		ProjectName:  projectID,
-		AssetID:      assetID,
-		CheckpointID: checkpointID,
-		ActorID:      actorID,
-		ActorName:    actorName,
-		Summary:      summary,
-	})
-
-	recipients := resolveStudioAssetRecipients(db, projectID, assetID, actorID, assigneeIDs)
-	if len(recipients) == 0 {
+	recipientIDs := resolveStudioAssetRecipients(db, projectID, event.AssetID, actorID, event.AssigneeIDs)
+	activityID := uuid.NewString()
+	if err := recordStudioDashboardActivity(db, studioActivityItem{
+		ID:   activityID,
+		Type: event.Kind, StudioID: studioID, StudioName: studioName, ProjectID: projectID,
+		ProjectName: projectID, AssetID: event.AssetID, CheckpointID: event.CheckpointID,
+		ActorID: actorID, ActorName: actorName, Summary: event.Summary,
+	}); err != nil {
+		log.Printf("record asset activity: %v", err)
+		return
+	}
+	if len(recipientIDs) == 0 {
 		return
 	}
 
-	actionURL := buildStudioAssetActionURL(studioID, projectID, assetID, checkpointID)
+	actionURL := buildStudioAssetActionURL(studioID, projectID, event.AssetID, event.CheckpointID)
 	ev := notifications.Event{
-		Type:        eventType,
+		Type:        event.Kind,
 		StudioID:    studioID,
 		StudioName:  studioName,
 		ProjectID:   projectID,
 		ProjectName: projectID,
-		AssetID:     assetID,
-		AssetName:   assetName,
+		AssetID:     event.AssetID,
+		AssetName:   event.AssetName,
 		ActorID:     actorID,
 		ActorName:   actorName,
-		Summary:     summary,
+		Summary:     event.Summary,
 		ActionURL:   actionURL,
 	}
 	studioConfigs := loadStudioNotificationExtensionConfigs(db)
 
 	notifTitle := projectID
-	if assetName != "" {
-		notifTitle = fmt.Sprintf("%s (%s)", assetName, projectID)
+	if event.AssetName != "" {
+		notifTitle = fmt.Sprintf("%s (%s)", event.AssetName, projectID)
 	}
-	notifBody := fmt.Sprintf("%s %s", actorName, summary)
-
-	for _, uid := range recipients {
-		if inAppEnabled, inAppPref := isStudioChannelEnabledForUser(db, uid, notifications.ChannelInApp); inAppEnabled && notifications.EventMaskAllows(inAppPref.EventMask, eventType) {
+	for _, uid := range recipientIDs {
+		summary := event.SummaryFor(uid)
+		notifBody := fmt.Sprintf("%s %s", actorName, summary)
+		recipientEvent := ev
+		recipientEvent.Summary = summary
+		if enabled, pref := isStudioChannelEnabledForUser(db, uid, notifications.ChannelInApp); enabled && notifications.EventMaskAllows(pref.EventMask, event.Kind) {
 			_ = createStudioDashboardNotification(db, uid, studioNotificationItem{
-				Kind:      eventType,
+				ID:        activityNotificationID(activityID, uid),
+				Kind:      event.Kind,
 				Title:     notifTitle,
 				Body:      notifBody,
 				ActionURL: actionURL,
@@ -624,7 +628,7 @@ func dispatchStudioAssetEvent(
 				continue
 			}
 			enabled, pref := isStudioChannelEnabledForUser(db, uid, ch)
-			if !enabled || !notifications.EventMaskAllows(pref.EventMask, eventType) {
+			if !enabled || !notifications.EventMaskAllows(pref.EventMask, event.Kind) {
 				continue
 			}
 			recipient := notifications.RecipientChannel{
@@ -639,7 +643,7 @@ func dispatchStudioAssetEvent(
 				if err := studioDispatcher.Deliver(c, r, event); err != nil {
 					log.Printf("studio notification deliver channel=%s user=%s err=%v", c.Channel, r.UserID, err)
 				}
-			}(cfg, recipient, ev)
+			}(cfg, recipient, recipientEvent)
 		}
 	}
 }
@@ -652,9 +656,123 @@ func randomStudioSixDigitCode() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()+100000), nil
 }
 
+// activityNotificationID links the existing activity and notification records without additional storage.
+func activityNotificationID(activityID, userID string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("clustta-activity-notification:"+activityID+":"+userID)).String()
+}
+
+func loadAssignedActivityAssets(ctx context.Context, projectID, userID string) (map[string]bool, error) {
+	path, err := safeProjectPath(CONFIG.ProjectsDir, projectID)
+	if err != nil {
+		return nil, err
+	}
+	projectDB, err := utils.OpenDbReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer projectDB.Close()
+	var ids []string
+	if err := projectDB.SelectContext(ctx, &ids, "SELECT id FROM asset WHERE assignee_id = ?", userID); err != nil {
+		return nil, err
+	}
+	assigned := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		assigned[id] = true
+	}
+	return assigned, nil
+}
+
+func loadRelevantStudioActivity(ctx context.Context, db *sqlx.DB, userID string, limit int) ([]studioActivityItem, error) {
+	if err := ensureStudioProjectRegistry(db); err != nil {
+		return nil, err
+	}
+	type candidate struct {
+		studioActivityItem
+		Watched bool `db:"watched"`
+	}
+	batchSize := maxStudioDashboardLimit
+	items := make([]studioActivityItem, 0, limit)
+	assignments := make(map[string]map[string]bool)
+	for offset := 0; len(items) < limit; offset += batchSize {
+		var candidates []candidate
+		if err := db.SelectContext(ctx, &candidates, `
+			SELECT ua.*, CASE WHEN sub.user_id IS NOT NULL THEN TRUE ELSE FALSE END AS watched
+			FROM user_activity ua
+			JOIN studio_project_user spu ON spu.project_name = ua.project_id AND spu.user_id = $1
+			LEFT JOIN asset_subscription sub ON sub.project_id = ua.project_id AND sub.asset_id = ua.asset_id AND sub.user_id = $1
+			WHERE ua.actor_id <> $1 AND ua.asset_id <> '' AND COALESCE(sub.muted, FALSE) = FALSE
+			ORDER BY ua.created_at DESC, ua.id DESC LIMIT $2 OFFSET $3
+		`, userID, batchSize, offset); err != nil {
+			return nil, err
+		}
+		for _, row := range candidates {
+			if !row.Watched {
+				assigned, loaded := assignments[row.ProjectID]
+				if !loaded {
+					var err error
+					assigned, err = loadAssignedActivityAssets(ctx, row.ProjectID, userID)
+					if err != nil {
+						log.Printf("load activity assignments project=%s: %v", row.ProjectID, err)
+					}
+					assignments[row.ProjectID] = assigned
+				}
+				if !assigned[row.AssetID] {
+					continue
+				}
+			}
+			row.NotificationID = activityNotificationID(row.ID, userID)
+			items = append(items, row.studioActivityItem)
+			if len(items) == limit {
+				break
+			}
+		}
+		if len(candidates) < batchSize {
+			break
+		}
+	}
+	if err := applyActivityNotificationSummaries(ctx, db, userID, items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// Reuse the delivered notification summary when one exists for this user.
+func applyActivityNotificationSummaries(ctx context.Context, db *sqlx.DB, userID string, items []studioActivityItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.NotificationID)
+	}
+	query, args, err := sqlx.In("SELECT id, body FROM user_notification WHERE user_id = ? AND id IN (?)", userID, ids)
+	if err != nil {
+		return err
+	}
+	var notifications []struct {
+		ID   string `db:"id"`
+		Body string `db:"body"`
+	}
+	if err := db.SelectContext(ctx, &notifications, db.Rebind(query), args...); err != nil {
+		return err
+	}
+	bodies := make(map[string]string, len(notifications))
+	for _, notification := range notifications {
+		bodies[notification.ID] = notification.Body
+	}
+	for index := range items {
+		item := &items[index]
+		if body, ok := bodies[item.NotificationID]; ok {
+			item.Summary = strings.TrimPrefix(body, item.ActorName+" ")
+		}
+	}
+	return nil
+}
+
 // GetStudioActivityHandler returns recent activity inside this private studio.
 func GetStudioActivityHandler(w http.ResponseWriter, r *http.Request) {
-	if _, ok := getAuthUser(r); !ok {
+	authUser, ok := getAuthUser(r)
+	if !ok {
 		SendErrorResponse(w, "Not authenticated", http.StatusUnauthorized)
 		return
 	}
@@ -667,18 +785,10 @@ func GetStudioActivityHandler(w http.ResponseWriter, r *http.Request) {
 	defer db.Close()
 
 	limit := parseStudioDashboardLimit(r.URL.Query().Get("limit"))
-	var items []studioActivityItem
-	if err := db.Select(&items, `
-		SELECT id, type, studio_id, studio_name, project_id, project_name, asset_id, checkpoint_id, actor_id, actor_name, summary, created_at
-		FROM user_activity
-		ORDER BY created_at DESC
-		LIMIT $1
-	`, limit); err != nil {
-		SendErrorResponse(w, "Failed to load studio activity", http.StatusInternalServerError)
+	items, err := loadRelevantStudioActivity(r.Context(), db, authUser.Id, limit)
+	if err != nil {
+		SendErrorResponse(w, "Failed to load activity", http.StatusInternalServerError)
 		return
-	}
-	if items == nil {
-		items = []studioActivityItem{}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

@@ -8,7 +8,6 @@ import (
 	"clustta/internal/email_service"
 	"clustta/internal/metadata_service"
 	"clustta/internal/repository"
-	repomodels "clustta/internal/repository/models"
 	"clustta/internal/repository/repositorypb"
 	"clustta/internal/repository/sync_service"
 	"clustta/internal/server/oidc_service"
@@ -1309,6 +1308,7 @@ func PostDataHandler(
 		return
 	}
 
+	activityBefore := metadata_service.CaptureSyncActivity(tx, requestData.Assets, requestData.AssetsCheckpoints, requestData.Tombs)
 	err = sync_service.WriteProjectData(tx, requestData, true)
 	if err != nil {
 		log.Printf("Request error: %v", err)
@@ -1329,6 +1329,7 @@ func PostDataHandler(
 		return
 	}
 
+	activityEvents := activityBefore.Events(tx)
 	err = tx.Commit()
 	if err != nil {
 		log.Printf("Request error: %v", err)
@@ -1342,58 +1343,8 @@ func PostDataHandler(
 
 	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
 		actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
-		if len(requestData.AssetsCheckpoints) > 0 {
-			assetByID := make(map[string]repomodels.Asset, len(requestData.Assets))
-			for _, a := range requestData.Assets {
-				assetByID[a.Id] = a
-			}
-			var readTx *sqlx.Tx
-			if txObj, txErr := db.Beginx(); txErr == nil {
-				readTx = txObj
-			}
-			notifiedAssets := 0
-			for _, cp := range requestData.AssetsCheckpoints {
-				if cp.Trashed || notifiedAssets >= 5 {
-					continue
-				}
-				assetName := cp.AssetId
-				var assigneeIDs []string
-				if a, okA := assetByID[cp.AssetId]; okA {
-					if a.Name != "" {
-						assetName = a.Name
-					}
-					if a.AssigneeId != "" {
-						assigneeIDs = []string{a.AssigneeId}
-					}
-				} else if readTx != nil {
-					if fetched, getErr := repository.GetAsset(readTx, cp.AssetId); getErr == nil {
-						if fetched.Name != "" {
-							assetName = fetched.Name
-						}
-						if fetched.AssigneeId != "" {
-							assigneeIDs = []string{fetched.AssigneeId}
-						}
-					}
-				}
-				summary := fmt.Sprintf("created checkpoint v%d for %s", cp.VersionNumber, assetName)
-				dispatchStudioAssetEvent(ddb, project, cp.AssetId, assetName, cp.Id, authUser.Id, actorName, summary, "checkpoint.created", assigneeIDs)
-				notifiedAssets++
-			}
-			if readTx != nil {
-				_ = readTx.Rollback()
-			}
-		} else if len(requestData.Assets) > 0 {
-			for _, a := range requestData.Assets {
-				if a.Trashed || a.Name == "" {
-					continue
-				}
-				var assigneeIDs []string
-				if a.AssigneeId != "" {
-					assigneeIDs = []string{a.AssigneeId}
-				}
-				dispatchStudioAssetEvent(ddb, project, a.Id, a.Name, "", authUser.Id, actorName, fmt.Sprintf("updated %s", a.Name), "asset.updated", assigneeIDs)
-				break
-			}
+		for _, event := range activityEvents {
+			dispatchStudioAssetEvent(ddb, project, authUser.Id, actorName, event)
 		}
 		_ = ddb.Close()
 	}
@@ -1477,10 +1428,12 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 		request.Assets = append(request.Assets, metadata_service.AssetPatch{Id: item.AssetId, StatusId: &statusId})
 		results = append(results, statusResult{AssetId: item.AssetId, StatusId: item.StatusId, Status: "updated"})
 	}
+	activityBefore := metadata_service.CaptureAssetPatchActivity(tx, request)
 	if _, err = metadata_service.ApplyAssets(tx, authUser.Id, request); err != nil {
 		writeMutationError(w, err)
 		return
 	}
+	activityEvents := activityBefore.Events(tx)
 	err = tx.Commit()
 	if err != nil {
 		http.Error(w, "Error committing status changes", http.StatusInternalServerError)
@@ -1492,18 +1445,9 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 
 	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
 		actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
-		if readTx, txErr := dbConn.Beginx(); txErr == nil {
-			for _, item := range body.Assets {
-				if asset, getErr := repository.GetAsset(readTx, item.AssetId); getErr == nil {
-					var assigneeIDs []string
-					if asset.AssigneeId != "" {
-						assigneeIDs = []string{asset.AssigneeId}
-					}
-					summary := fmt.Sprintf("changed status of %s", asset.Name)
-					dispatchStudioAssetEvent(ddb, project, asset.Id, asset.Name, "", authUser.Id, actorName, summary, "status.changed", assigneeIDs)
-				}
-			}
-			_ = readTx.Rollback()
+		for _, event := range activityEvents {
+			event.Kind = metadata_service.StatusChangedEvent
+			dispatchStudioAssetEvent(ddb, project, authUser.Id, actorName, event)
 		}
 		_ = ddb.Close()
 	}
