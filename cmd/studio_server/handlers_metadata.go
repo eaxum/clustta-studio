@@ -67,6 +67,7 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", 500)
 		return
 	}
+	notifyProjectSyncEvent(projectPath)
 	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
 		log.Printf("Warning: Failed to update project registry after asset patch (%s): %v", projectPath, idxErr)
 	}
@@ -114,6 +115,7 @@ func PatchCollectionsHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", 500)
 		return
 	}
+	notifyProjectSyncEvent(projectPath)
 	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
 		log.Printf("Warning: Failed to update project registry after collection patch (%s): %v", projectPath, idxErr)
 	}
@@ -148,6 +150,7 @@ func PutAssetTypeHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", 500)
 		return
 	}
+	notifyProjectSyncEvent(projectPath)
 	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
 		log.Printf("Warning: Failed to update project registry after asset type update (%s): %v", projectPath, idxErr)
 	}
@@ -182,6 +185,7 @@ func PutCollectionTypeHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", 500)
 		return
 	}
+	notifyProjectSyncEvent(projectPath)
 	if idxErr := syncStudioProjectIndexFromFile(projectPath); idxErr != nil {
 		log.Printf("Warning: Failed to update project registry after collection type update (%s): %v", projectPath, idxErr)
 	}

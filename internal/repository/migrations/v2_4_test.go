@@ -223,7 +223,7 @@ func v2_3ProjectSchema(t *testing.T) (current, previous string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current = string(raw)
+	current = strings.ReplaceAll(string(raw), "\r\n", "\n")
 	previous = current
 	for _, line := range []string{
 		"    version_number INTEGER DEFAULT 0 NOT NULL,\n",

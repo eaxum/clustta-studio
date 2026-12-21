@@ -91,3 +91,8 @@ func IsItemInTomb(tx *sqlx.Tx, itemID, tableName string) (bool, error) {
 
 	return isItemInTomb, nil
 }
+
+func RemoveItemFromTomb(tx *sqlx.Tx, itemID, tableName string) error {
+	_, err := tx.Exec("DELETE FROM tomb WHERE id = ? AND table_name = ?", itemID, tableName)
+	return err
+}

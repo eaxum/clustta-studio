@@ -23,6 +23,7 @@ import (
 	"clustta/internal/integrations"
 	"clustta/internal/repository"
 	"clustta/internal/server/studio_integration_service"
+	"clustta/internal/syncevents"
 	"clustta/internal/utils"
 
 	"github.com/google/uuid"
@@ -533,9 +534,14 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 
 	// Bump sync_token so connected clients pull the new state on next poll.
 	assetChanged := assigneeChanged || statusChanged
+	var notifyKey string
 	if assetChanged {
 		if err := utils.SetProjectSyncToken(tx, uuid.New().String()); err != nil {
 			return "", err
+		}
+		notifyKey, _ = utils.GetProjectId(tx)
+		if notifyKey == "" {
+			notifyKey = projectPath
 		}
 	}
 
@@ -548,6 +554,7 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 		}
 		return "mapping-only-resolver-empty", nil
 	}
+	syncevents.Notify(notifyKey)
 	parts := []string{}
 	if assigneeChanged {
 		if newUserId == "" {

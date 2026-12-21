@@ -112,15 +112,27 @@ func AddProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 		// Add user to the project .clst file
 		_, err = repository.AddKnownUser(ptx, serverUser.Id, serverUser.Email, serverUser.UserName, serverUser.FirstName, serverUser.LastName, role.Id, nil, false)
 		if err != nil {
-			results = append(results, addResult{UserId: userId, Status: "error", Message: "Failed to add to project"})
-			continue
+			SendErrorResponse(w, "Failed to add project member", http.StatusInternalServerError)
+			return
 		}
 
 		addedUserIds = append(addedUserIds, userId)
 		results = append(results, addResult{UserId: userId, Status: "added"})
 	}
 
-	ptx.Commit()
+	if len(addedUserIds) > 0 {
+		if err := utils.SetProjectSyncToken(ptx, utils.GenerateToken()); err != nil {
+			SendErrorResponse(w, "Failed to update project revision", http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := ptx.Commit(); err != nil {
+		SendErrorResponse(w, "Failed to commit project membership", http.StatusInternalServerError)
+		return
+	}
+	if len(addedUserIds) > 0 {
+		notifyProjectSyncEvent(projectPath)
+	}
 
 	// Add to studio_project_user for fast lookup (after .clst commit to avoid DB lock)
 	if len(addedUserIds) > 0 {
@@ -218,13 +230,21 @@ func RemoveProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = repository.RemoveUser(ptx, collabUserId)
+	err = repository.RemoveUser(ptx, authUser.Id, collabUserId)
 	if err != nil {
 		SendErrorResponse(w, "Error removing user from project", http.StatusInternalServerError)
 		return
 	}
 
-	ptx.Commit()
+	if err := utils.SetProjectSyncToken(ptx, utils.GenerateToken()); err != nil {
+		SendErrorResponse(w, "Failed to update project revision", http.StatusInternalServerError)
+		return
+	}
+	if err := ptx.Commit(); err != nil {
+		SendErrorResponse(w, "Failed to commit project membership", http.StatusInternalServerError)
+		return
+	}
+	notifyProjectSyncEvent(projectPath)
 
 	// Remove from studio_project_user
 	sudb, err := openStudioProjectRegistryDB()

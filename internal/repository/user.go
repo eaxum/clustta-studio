@@ -192,6 +192,9 @@ func AddUser(
 	if err != nil {
 		return user, err
 	}
+	if err = RemoveItemFromTomb(tx, userData.Id, "user"); err != nil {
+		return user, err
+	}
 	err = base_service.Get(tx, "user", userData.Id, &user)
 	if err != nil {
 		return models.User{}, err
@@ -236,6 +239,9 @@ func AddKnownUser(
 	}
 	err = base_service.Create(tx, "user", params)
 	if err != nil {
+		return user, err
+	}
+	if err = RemoveItemFromTomb(tx, id, "user"); err != nil {
 		return user, err
 	}
 	err = base_service.Get(tx, "user", id, &user)
@@ -340,25 +346,16 @@ func ChangeUserRole(tx *sqlx.Tx, userId string, roleId string) error {
 	return nil
 }
 
-func RemoveUser(tx *sqlx.Tx, userId string) error {
-	assets, err := GetUserAssets(tx, userId)
-	if err != nil {
+func RemoveUser(tx *sqlx.Tx, actorID, userId string) error {
+	if actorID == userId {
+		return errors.New("you cannot remove yourself")
+	}
+	var assigned bool
+	if err := tx.Get(&assigned, "SELECT EXISTS (SELECT 1 FROM asset WHERE assignee_id = ? AND trashed = 0)", userId); err != nil {
 		return err
 	}
-	if len(assets) != 0 {
+	if assigned {
 		return error_service.ErrUserHaveAssetAssigned
 	}
-	activeUser, err := auth_service.GetActiveUser()
-	if err != nil {
-		return err
-	}
-
-	if activeUser.Id == userId {
-		return errors.New("you cannot remove youself")
-	}
-	err = base_service.Delete(tx, "user", userId)
-	if err != nil {
-		return err
-	}
-	return nil
+	return base_service.Delete(tx, "user", userId)
 }

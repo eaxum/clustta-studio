@@ -74,8 +74,9 @@ func ProjectStorageMiddleware(next http.Handler) http.HandlerFunc {
 		if len(parts) > 0 && parts[0] != "" {
 			projectPath, err := safeProjectPath(CONFIG.ProjectsDir, parts[0])
 			if err == nil && utils.FileExists(projectPath) {
-				isConversionRoute := len(parts) == 2 && parts[1] == "storage-conversion"
-				if !isConversionRoute {
+		isConversionRoute := len(parts) == 2 && parts[1] == "storage-conversion"
+		isSyncEventsRoute := len(parts) == 2 && parts[1] == "sync-events"
+		if !isConversionRoute && !isSyncEventsRoute {
 					if chunk_service.ProjectConversionActive(projectPath) {
 						http.Error(w, "Project is unavailable while its storage is being converted", http.StatusServiceUnavailable)
 						return
@@ -83,7 +84,7 @@ func ProjectStorageMiddleware(next http.Handler) http.HandlerFunc {
 					unlock := chunk_service.LockProjectRequest(projectPath)
 					defer unlock()
 				}
-				if !isConversionRoute && !chunk_service.StorageDirectoryAvailable() {
+				if !isConversionRoute && !isSyncEventsRoute && !chunk_service.StorageDirectoryAvailable() {
 					db, openErr := utils.OpenDb(projectPath)
 					if openErr == nil {
 						tx, beginErr := db.Beginx()
@@ -212,9 +213,12 @@ func (s *APIServer) Run() error {
 	router.HandleFunc("DELETE /{project}", DeleteProjectHandler)
 	router.HandleFunc("GET /{project}", GetProjectHandler)
 	router.HandleFunc("GET /{project}/sync-token", GetProjectSyncTokenHandler)
+	router.HandleFunc("GET /{project}/sync-events", GetSyncEventsHandler)
 	router.HandleFunc("PUT /{project}/icon", SetProjectIconHandler)
 	router.HandleFunc("PUT /{project}/ignore-list", SetProjectIgnoreListHandler)
 	router.HandleFunc("PUT /{project}/toggle-close", ToggleProjectCloseHandler)
+	router.HandleFunc("GET /{project}/sync/snapshot", GetReplicaSnapshot)
+	router.HandleFunc("POST /{project}/sync/publish", PostReplicaPublish)
 	router.HandleFunc("GET /{project}/data", GetDataHandler)
 	router.HandleFunc("POST /{project}/data", PostDataHandler)
 	router.HandleFunc("GET /{project}/chunks", GetChunksHandler)

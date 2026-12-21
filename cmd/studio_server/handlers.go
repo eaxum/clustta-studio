@@ -876,6 +876,7 @@ func ToggleProjectCloseHandler(
 		http.Error(w, "Internal server error", 400)
 		return
 	}
+	rotateSyncTokenAndNotify(projectPath)
 	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
 		log.Printf("Warning: Failed to update project registry after toggle-close (%s): %v", projectName, err)
 	}
@@ -924,6 +925,7 @@ func SetProjectIconHandler(
 		http.Error(w, "Internal server error", 400)
 		return
 	}
+	rotateSyncTokenAndNotify(projectPath)
 	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
 		log.Printf("Warning: Failed to update project registry after icon update (%s): %v", projectName, err)
 	}
@@ -967,6 +969,7 @@ func SetProjectIgnoreListHandler(
 		http.Error(w, "Internal server error", 400)
 		return
 	}
+	rotateSyncTokenAndNotify(projectPath)
 
 	projectInfo, err := repository.GetProjectInfo(projectPath, user)
 	if err != nil {
@@ -977,6 +980,20 @@ func SetProjectIgnoreListHandler(
 
 	objJson, _ := json.Marshal(projectInfo)
 	w.Write(objJson)
+}
+
+func rotateSyncTokenAndNotify(projectPath string) {
+	if db, err := utils.OpenDb(projectPath); err == nil {
+		if tx, berr := db.Beginx(); berr == nil {
+			if err := utils.SetProjectSyncToken(tx, utils.GenerateToken()); err == nil {
+				_ = tx.Commit()
+			} else {
+				_ = tx.Rollback()
+			}
+		}
+		db.Close()
+	}
+	notifyProjectSyncEvent(projectPath)
 }
 
 func GetProjectHandler(
@@ -1034,43 +1051,35 @@ func GetProjectSyncTokenHandler(
 		return
 	}
 
-	userInProject, err := repository.UserInProject(projectPath, user.Id)
+	if !utils.FileExists(projectPath) {
+		SendErrorResponse(w, "Project not found", http.StatusNotFound)
+		return
+	}
+	db, err := utils.OpenDb(projectPath)
 	if err != nil {
 		log.Printf("Request error: %v", err)
 		http.Error(w, "Internal server error", 400)
 		return
 	}
-	if userInProject {
-		db, err := utils.OpenDb(projectPath)
-		if err != nil {
-			log.Printf("Request error: %v", err)
-			http.Error(w, "Internal server error", 400)
-			return
-		}
-		defer db.Close()
-		tx, err := db.Beginx()
-		if err != nil {
-			log.Printf("Request error: %v", err)
-			http.Error(w, "Internal server error", 400)
-			return
-		}
-		defer tx.Rollback()
-
-		syncToken, err := utils.GetProjectSyncToken(tx)
-		if err != nil {
-			log.Printf("Request error: %v", err)
-			http.Error(w, "Internal server error", 400)
-			return
-		}
-		// jsonStr := map[string]string{"sync_token": syncToken}
-		// objJson, _ := json.Marshal(jsonStr)
-
-		byteStr := []byte(syncToken)
-		w.Write(byteStr)
-	} else {
-		http.Error(w, "user not in project", 400)
+	defer db.Close()
+	tx, err := db.Beginx()
+	if err != nil {
+		log.Printf("Request error: %v", err)
+		http.Error(w, "Internal server error", 400)
 		return
 	}
+	defer tx.Rollback()
+
+	if !requireReplicaMember(w, tx, user.Id) {
+		return
+	}
+	syncToken, err := utils.GetProjectSyncToken(tx)
+	if err != nil {
+		log.Printf("Request error: %v", err)
+		http.Error(w, "Internal server error", 400)
+		return
+	}
+	w.Write([]byte(syncToken))
 }
 
 func GetProjectsHandler(
@@ -1138,14 +1147,7 @@ func GetDataHandler(
 	}
 	defer tx.Rollback()
 
-	userInProject, err := repository.UserInProject(projectPath, user.Id)
-	if err != nil {
-		log.Printf("Request error: %v", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	if !userInProject {
-		http.Error(w, "user not in project", http.StatusForbidden)
+	if !requireReplicaMember(w, tx, user.Id) {
 		return
 	}
 	userData, err := sync_service.LoadUserDataPb(tx, user.Id)
@@ -1170,6 +1172,15 @@ func GetDataHandler(
 		return
 	}
 
+	syncToken, err := utils.GetProjectSyncToken(tx)
+	if err != nil {
+		log.Printf("Read project sync token: %v", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+	if syncToken != "" {
+		w.Header().Set(replicaRevisionHeader, syncToken)
+	}
 	_, err = w.Write(compressedData)
 	if err != nil {
 		log.Printf("Request error: %v", err)
@@ -1336,6 +1347,7 @@ func PostDataHandler(
 		http.Error(w, "Internal server error", 400)
 		return
 	}
+	notifyProjectSyncEvent(projectPath)
 	utils.RunPassiveCheckpoint(db)
 	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
 		log.Printf("Warning: Failed to update project registry after sync (%s): %v", project, err)
@@ -1439,6 +1451,7 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Error committing status changes", http.StatusInternalServerError)
 		return
 	}
+	notifyProjectSyncEvent(projectPath)
 	if err := syncStudioProjectIndexFromFile(projectPath); err != nil {
 		log.Printf("Warning: Failed to update project registry after status update (%s): %v", project, err)
 	}
