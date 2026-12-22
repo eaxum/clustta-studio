@@ -220,3 +220,9 @@ func Snapshot(ctx context.Context, tx *sqlx.Tx, expectedID, subject string) (*pb
 	}
 	return snapshot, nil
 }
+
+// ActivityVisibility returns the same target visibility used for replica reads.
+func ActivityVisibility(ctx context.Context, tx *sqlx.Tx, subject string, role models.Role) (string, string, error) {
+	visible, err := readVisibility(ctx, tx, subject, role)
+	return visible.assets, visible.collections, err
+}

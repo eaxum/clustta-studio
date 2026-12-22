@@ -1,6 +1,7 @@
 package metadata_service
 
 import (
+	"clustta/internal/projectactivity"
 	"clustta/internal/repository"
 	"clustta/internal/repository/models"
 	pb "clustta/internal/repository/repositorypb"
@@ -50,11 +51,11 @@ func TestAssetPatchActivityReportsActualChanges(t *testing.T) {
 	if _, err := ApplyAssets(tx, "actor", request); err != nil {
 		t.Fatal(err)
 	}
-	events := before.Events(tx)
+	events := mustActivityEvents(t, before, tx)
 	want := []AssetActivityEvent{{
 		AssetID: "animation", AssetName: "Animation", Kind: AssetUpdatedEvent, AssigneeIDs: []string{"sarah"},
 		Summary:        "changed the status of Animation to [APR] and assigned Animation to Sarah Johnson and changed asset type of Animation from Generic to Shot and changed Animation from resource to task",
-		AssignedUserID: "sarah", AssignedSummary: "changed the status of Animation to [APR] and assigned Animation to you and changed asset type of Animation from Generic to Shot and changed Animation from resource to task",
+		AssignedUserID: "sarah", AssigneeID: "sarah", PreviousStatusID: "wip", StatusID: "approved", AssignedSummary: "changed the status of Animation to [APR] and assigned Animation to you and changed asset type of Animation from Generic to Shot and changed Animation from resource to task",
 	}}
 	if !reflect.DeepEqual(events, want) {
 		t.Fatalf("events = %+v, want %+v", events, want)
@@ -64,7 +65,7 @@ func TestAssetPatchActivityReportsActualChanges(t *testing.T) {
 	if _, err := ApplyAssets(tx, "actor", request); err != nil {
 		t.Fatal(err)
 	}
-	if events := before.Events(tx); len(events) != 0 {
+	if events := mustActivityEvents(t, before, tx); len(events) != 0 {
 		t.Fatalf("no-op emitted events: %+v", events)
 	}
 
@@ -74,7 +75,7 @@ func TestAssetPatchActivityReportsActualChanges(t *testing.T) {
 	if _, err := ApplyAssets(tx, "actor", request); err != nil {
 		t.Fatal(err)
 	}
-	events = before.Events(tx)
+	events = mustActivityEvents(t, before, tx)
 	if len(events) != 1 || events[0].Summary != "removed Sarah Johnson as assignee of Animation" || len(events[0].AssigneeIDs) != 0 {
 		t.Fatalf("unassignment events = %+v", events)
 	}
@@ -85,7 +86,7 @@ func TestAssetPatchActivityReportsActualChanges(t *testing.T) {
 	if _, err := ApplyAssets(tx, "actor", request); err != nil {
 		t.Fatal(err)
 	}
-	if events := before.Events(tx); len(events) != 1 || events[0].Kind != StatusChangedEvent || events[0].Summary != "changed the status of Animation to [WIP]" {
+	if events := mustActivityEvents(t, before, tx); len(events) != 1 || events[0].Kind != StatusChangedEvent || events[0].Summary != "changed the status of Animation to [WIP]" {
 		t.Fatalf("status events: %+v", events)
 	}
 }
@@ -106,7 +107,7 @@ func TestSyncActivityUsesPersistedChangesAndNewCheckpoints(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	events := before.Events(tx)
+	events := mustActivityEvents(t, before, tx)
 	if len(events) != 3 || events[0].Kind != CheckpointCreatedEvent || events[0].CheckpointID != "checkpoint" ||
 		events[0].Summary != "created checkpoint v3 for Final Animation" ||
 		events[1].Summary != "renamed Animation to Final Animation and moved Final Animation from Characters to Shots" ||
@@ -115,21 +116,21 @@ func TestSyncActivityUsesPersistedChangesAndNewCheckpoints(t *testing.T) {
 	}
 
 	before = CaptureSyncActivity(tx, assets, checkpoints, nil)
-	if events := before.Events(tx); len(events) != 0 {
+	if events := mustActivityEvents(t, before, tx); len(events) != 0 {
 		t.Fatalf("repeated sync emitted events: %+v", events)
 	}
 	before = CaptureSyncActivity(tx, assets, nil, nil)
 	if _, err := tx.Exec(`UPDATE asset SET trashed = 1 WHERE id = 'animation'`); err != nil {
 		t.Fatal(err)
 	}
-	if events := before.Events(tx); len(events) != 1 || events[0].Summary != "moved Final Animation to trash" {
+	if events := mustActivityEvents(t, before, tx); len(events) != 1 || events[0].Summary != "moved Final Animation to trash" {
 		t.Fatalf("trash events: %+v", events)
 	}
 	before = CaptureSyncActivity(tx, assets, nil, nil)
 	if _, err := tx.Exec(`UPDATE asset SET trashed = 0 WHERE id = 'animation'`); err != nil {
 		t.Fatal(err)
 	}
-	if events := before.Events(tx); len(events) != 1 || events[0].Summary != "restored Final Animation" {
+	if events := mustActivityEvents(t, before, tx); len(events) != 1 || events[0].Summary != "restored Final Animation" {
 		t.Fatalf("restore events: %+v", events)
 	}
 }
@@ -155,7 +156,7 @@ func TestCapturePublishActivityUncappedCheckpointsAndReplay(t *testing.T) {
 	tx.MustExec(`INSERT INTO asset (id, created_at, mtime, name, extension, status_id, asset_type_id, collection_id)
 		VALUES ('new-asset', '2026-01-01', 1, 'Prop', '.blend', 'wip', 'generic', 'shots')`)
 
-	events := before.Events(tx)
+	events := mustActivityEvents(t, before, tx)
 	cpCount := 0
 	for _, ev := range events {
 		if ev.Kind == CheckpointCreatedEvent {
@@ -167,7 +168,7 @@ func TestCapturePublishActivityUncappedCheckpointsAndReplay(t *testing.T) {
 	}
 
 	replayBefore := CapturePublishActivity(tx, rows, nil)
-	if replayEvents := replayBefore.Events(tx); len(replayEvents) != 0 {
+	if replayEvents := mustActivityEvents(t, replayBefore, tx); len(replayEvents) != 0 {
 		t.Fatalf("expected no replay events, got %+v", replayEvents)
 	}
 }
@@ -179,7 +180,7 @@ func TestCaptureAssetIDsAndDispatcher(t *testing.T) {
 
 	before := CaptureAssetIDs(tx, []string{"animation"})
 	tx.MustExec(`UPDATE asset SET status_id = 'approved', assignee_id = 'sarah' WHERE id = 'animation'`)
-	events := before.Events(tx)
+	events := mustActivityEvents(t, before, tx)
 	if len(events) != 1 || events[0].AssignedUserID != "sarah" {
 		t.Fatalf("unexpected CaptureAssetIDs events: %+v", events)
 	}
@@ -205,5 +206,61 @@ func TestCaptureAssetIDsAndDispatcher(t *testing.T) {
 	DispatchCommittedMutation(CommittedMutation{Source: MutationSourceIntegration, Events: events})
 	if gotA != 1 || gotB != 2 {
 		t.Fatalf("expected unregA to stop deliveries, got A=%d B=%d", gotA, gotB)
+	}
+}
+
+func mustActivityEvents(t *testing.T, snapshot interface {
+	Events(*sqlx.Tx) ([]AssetActivityEvent, error)
+}, tx *sqlx.Tx) []AssetActivityEvent {
+	t.Helper()
+	events, err := snapshot.Events(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+func TestRecordActivityWithMutationTransaction(t *testing.T) {
+	db := openAssetActivityTestDB(t)
+	tx := db.MustBegin()
+	status, assignee := "approved", "sarah"
+	request := AssetRequest{Assets: []AssetPatch{{Id: "animation", StatusId: &status, AssigneeId: &assignee}}}
+	before := CaptureAssetPatchActivity(tx, request)
+	if _, err := ApplyAssets(tx, "actor", request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordActivity(tx, "actor", "", before); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.Get(&count, "SELECT COUNT(*) FROM project_activity"); err != nil || count != 0 {
+		t.Fatalf("rollback left history %d: %v", count, err)
+	}
+	tx = db.MustBegin()
+	before = CaptureAssetPatchActivity(tx, request)
+	if _, err := ApplyAssets(tx, "actor", request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordActivity(tx, "actor", "", before); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	tx = db.MustBegin()
+	defer tx.Rollback()
+	before = CaptureAssetPatchActivity(tx, request)
+	if _, err := ApplyAssets(tx, "actor", request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordActivity(tx, "actor", "", before); err != nil {
+		t.Fatal(err)
+	}
+	page, err := projectactivity.Read(tx, projectactivity.Scope{Admin: true, Subject: "actor", ProjectID: "project"}, projectactivity.Query{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].AssigneeID != "sarah" || page.Items[0].StatusID != "approved" {
+		t.Fatalf("recorded activity %+v: %v", page, err)
 	}
 }

@@ -1,13 +1,13 @@
 package metadata_service
 
 import (
+	"clustta/internal/projectactivity"
 	"clustta/internal/repository"
 	"clustta/internal/repository/models"
 	pb "clustta/internal/repository/repositorypb"
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/jmoiron/sqlx"
@@ -20,14 +20,18 @@ const (
 )
 
 type AssetActivityEvent struct {
-	AssetID         string
-	AssetName       string
-	CheckpointID    string
-	AssigneeIDs     []string
-	Kind            string
-	Summary         string
-	AssignedUserID  string
-	AssignedSummary string
+	AssetID            string
+	AssetName          string
+	CheckpointID       string
+	AssigneeIDs        []string
+	Kind               string
+	Summary            string
+	AssignedUserID     string
+	AssignedSummary    string
+	PreviousAssigneeID string
+	AssigneeID         string
+	PreviousStatusID   string
+	StatusID           string
 }
 
 func (event AssetActivityEvent) SummaryFor(userID string) string {
@@ -61,11 +65,14 @@ type assetActivityState struct {
 type AssetActivitySnapshot struct {
 	ids    []string
 	states map[string]assetActivityState
+	err    error
 }
 
 type SyncActivitySnapshot struct {
 	assets        AssetActivitySnapshot
 	checkpointIDs []string
+	collections   projectactivity.CollectionAssignments
+	err           error
 }
 
 func readAssetActivity(tx *sqlx.Tx, id string) (assetActivityState, error) {
@@ -112,8 +119,8 @@ func captureAssetActivity(tx *sqlx.Tx, ids []string) AssetActivitySnapshot {
 		}
 		state, err := readAssetActivity(tx, id)
 		if err != nil {
-			log.Printf("capture asset activity %s: %v", id, err)
-			continue
+			snapshot.err = err
+			return snapshot
 		}
 		snapshot.ids = append(snapshot.ids, id)
 		snapshot.states[id] = state
@@ -121,7 +128,7 @@ func captureAssetActivity(tx *sqlx.Tx, ids []string) AssetActivitySnapshot {
 	return snapshot
 }
 
-func CaptureSyncActivity(tx *sqlx.Tx, assets []models.Asset, checkpoints []models.Checkpoint, tombs []repository.Tomb) SyncActivitySnapshot {
+func CaptureSyncActivity(tx *sqlx.Tx, assets []models.Asset, checkpoints []models.Checkpoint, tombs []repository.Tomb, assignees ...[]models.CollectionAssignee) SyncActivitySnapshot {
 	ids := make([]string, 0, len(assets))
 	for _, asset := range assets {
 		ids = append(ids, asset.Id)
@@ -132,16 +139,42 @@ func CaptureSyncActivity(tx *sqlx.Tx, assets []models.Asset, checkpoints []model
 		}
 	}
 	snapshot := SyncActivitySnapshot{assets: captureAssetActivity(tx, ids)}
+	collectionIDs := []string{}
+	for _, set := range assignees {
+		for _, row := range set {
+			collectionIDs = append(collectionIDs, row.CollectionId)
+		}
+	}
+	for _, tomb := range tombs {
+		if tomb.TableName != "collection_assignee" {
+			continue
+		}
+		var collectionID string
+		err := tx.Get(&collectionID, "SELECT collection_id FROM collection_assignee WHERE id=?", tomb.Id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			snapshot.err = err
+			return snapshot
+		}
+		collectionIDs = append(collectionIDs, collectionID)
+	}
+	snapshot.collections, snapshot.err = projectactivity.CaptureCollections(tx, collectionIDs)
+	if snapshot.err != nil {
+		return snapshot
+	}
+
 	seen := make(map[string]bool)
 	for _, checkpoint := range checkpoints {
-		if checkpoint.Id == "" || seen[checkpoint.Id] || checkpoint.Trashed {
+		if checkpoint.Id == "" || seen[checkpoint.Id] {
 			continue
 		}
 		seen[checkpoint.Id] = true
 		var exists bool
 		if err := tx.Get(&exists, `SELECT EXISTS(SELECT 1 FROM asset_checkpoint WHERE id = ?)`, checkpoint.Id); err != nil {
-			log.Printf("capture checkpoint activity %s: %v", checkpoint.Id, err)
-			continue
+			snapshot.err = err
+			return snapshot
 		}
 		if !exists {
 			snapshot.checkpointIDs = append(snapshot.checkpointIDs, checkpoint.Id)
@@ -174,17 +207,23 @@ func CapturePublishActivity(tx *sqlx.Tx, rows *pb.ProjectData, deletions []*pb.T
 			tombs = append(tombs, repository.Tomb{TableName: d.TableName, Id: d.Id})
 		}
 	}
-	return CaptureSyncActivity(tx, assets, checkpoints, tombs)
+	var assignees []models.CollectionAssignee
+	if rows != nil {
+		assignees = repository.FromPbCollectionAssignees(rows.CollectionAssignees)
+	}
+	return CaptureSyncActivity(tx, assets, checkpoints, tombs, assignees)
 }
 
-func (snapshot AssetActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
+func (snapshot AssetActivitySnapshot) Events(tx *sqlx.Tx) ([]AssetActivityEvent, error) {
+	if snapshot.err != nil {
+		return nil, snapshot.err
+	}
 	var events []AssetActivityEvent
 	for _, id := range snapshot.ids {
 		before := snapshot.states[id]
 		after, err := readAssetActivity(tx, id)
 		if err != nil {
-			log.Printf("read updated asset activity %s: %v", id, err)
-			continue
+			return nil, err
 		}
 		summary := assetActivitySummary(before, after, false)
 		if summary == "" {
@@ -197,6 +236,8 @@ func (snapshot AssetActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
 		event := AssetActivityEvent{
 			AssetID: asset.ID, AssetName: asset.Name, Kind: AssetUpdatedEvent,
 			Summary: summary, AssigneeIDs: activityAssignees(after.AssigneeID),
+			PreviousAssigneeID: before.AssigneeID, AssigneeID: after.AssigneeID,
+			PreviousStatusID: before.StatusID, StatusID: after.StatusID,
 		}
 		if before.StatusID != after.StatusID && summary == statusActivitySummary(after) {
 			event.Kind = StatusChangedEvent
@@ -207,10 +248,13 @@ func (snapshot AssetActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
 		}
 		events = append(events, event)
 	}
-	return events
+	return events, nil
 }
 
-func (snapshot SyncActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
+func (snapshot SyncActivitySnapshot) Events(tx *sqlx.Tx) ([]AssetActivityEvent, error) {
+	if snapshot.err != nil {
+		return nil, snapshot.err
+	}
 	var events []AssetActivityEvent
 	for _, id := range snapshot.checkpointIDs {
 		var checkpoint struct {
@@ -223,16 +267,14 @@ func (snapshot SyncActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
 			continue
 		}
 		if err != nil {
-			log.Printf("read new checkpoint activity %s: %v", id, err)
-			continue
+			return nil, err
 		}
 		if checkpoint.Trashed {
 			continue
 		}
 		asset, err := readAssetActivity(tx, checkpoint.AssetID)
 		if err != nil {
-			log.Printf("read checkpoint asset activity %s: %v", checkpoint.AssetID, err)
-			continue
+			return nil, err
 		}
 		if asset.ID == "" || asset.Trashed {
 			continue
@@ -243,7 +285,11 @@ func (snapshot SyncActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
 			AssigneeIDs: activityAssignees(asset.AssigneeID),
 		})
 	}
-	return append(events, snapshot.assets.Events(tx)...)
+	assetEvents, err := snapshot.assets.Events(tx)
+	if err != nil {
+		return nil, err
+	}
+	return append(events, assetEvents...), nil
 }
 
 func activityAssignees(id string) []string {
@@ -351,4 +397,43 @@ func assignmentActivitySummary(before, after assetActivityState, forAssignee boo
 		return fmt.Sprintf("assigned %s to %s", after.Name, current)
 	}
 	return fmt.Sprintf("changed assignee of %s from %s to %s", after.Name, previous, current)
+}
+
+// RecordActivity persists the captured semantic events before the project commit.
+func RecordActivity(tx *sqlx.Tx, actorID, actorName string, snapshot interface {
+	Events(*sqlx.Tx) ([]AssetActivityEvent, error)
+}) ([]AssetActivityEvent, error) {
+	events, err := snapshot.Events(tx)
+	if err != nil {
+		return nil, err
+	}
+	if syncSnapshot, ok := snapshot.(SyncActivitySnapshot); ok {
+		if len(syncSnapshot.checkpointIDs) > 0 {
+			for _, id := range syncSnapshot.checkpointIDs {
+				if err := projectactivity.Append(tx, projectactivity.Event{ActorID: actorID, Kind: CheckpointCreatedEvent, CheckpointID: id}); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := syncSnapshot.collections.Record(tx, actorID, actorName); err != nil {
+			return nil, err
+		}
+	}
+	if len(events) == 0 {
+		return events, nil
+	}
+	for _, event := range events {
+		if event.Kind == CheckpointCreatedEvent {
+			continue
+		}
+		if err := projectactivity.Append(tx, projectactivity.Event{
+			ActorID: actorID, ActorName: actorName, Kind: event.Kind,
+			TargetType: "asset", TargetID: event.AssetID, CheckpointID: event.CheckpointID,
+			Summary: event.Summary, PreviousAssigneeID: event.PreviousAssigneeID, AssigneeID: event.AssigneeID,
+			PreviousStatusID: event.PreviousStatusID, StatusID: event.StatusID,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
 }

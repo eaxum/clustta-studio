@@ -1319,7 +1319,7 @@ func PostDataHandler(
 		return
 	}
 
-	activityBefore := metadata_service.CaptureSyncActivity(tx, requestData.Assets, requestData.AssetsCheckpoints, requestData.Tombs)
+	activityBefore := metadata_service.CaptureSyncActivity(tx, requestData.Assets, requestData.AssetsCheckpoints, requestData.Tombs, requestData.CollectionAssignees)
 	err = sync_service.WriteProjectData(tx, requestData, true)
 	if err != nil {
 		log.Printf("Request error: %v", err)
@@ -1340,7 +1340,11 @@ func PostDataHandler(
 		return
 	}
 
-	activityEvents := activityBefore.Events(tx)
+	activityEvents, activityErr := metadata_service.RecordActivity(tx, authUser.Id, "", activityBefore)
+	if activityErr != nil {
+		http.Error(w, "Failed to record project activity", http.StatusInternalServerError)
+		return
+	}
 	err = tx.Commit()
 	if err != nil {
 		log.Printf("Request error: %v", err)
@@ -1445,7 +1449,11 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 		writeMutationError(w, err)
 		return
 	}
-	activityEvents := activityBefore.Events(tx)
+	activityEvents, activityErr := metadata_service.RecordActivity(tx, authUser.Id, "", activityBefore)
+	if activityErr != nil {
+		http.Error(w, "Failed to record project activity", http.StatusInternalServerError)
+		return
+	}
 	err = tx.Commit()
 	if err != nil {
 		http.Error(w, "Error committing status changes", http.StatusInternalServerError)

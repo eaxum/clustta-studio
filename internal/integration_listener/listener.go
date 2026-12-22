@@ -547,7 +547,10 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 	var activityEvents []metadata_service.AssetActivityEvent
 	var projectName string
 	if assetChanged {
-		activityEvents = activityBefore.Events(tx)
+		activityEvents, err = metadata_service.RecordActivity(tx, "integration", "Integration", activityBefore)
+		if err != nil {
+			return "", err
+		}
 		projectName, _ = utils.GetProjectName(tx)
 		if projectName == "" {
 			projectName = strings.TrimSuffix(filepath.Base(projectPath), filepath.Ext(projectPath))

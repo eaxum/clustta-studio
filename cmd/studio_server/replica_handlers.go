@@ -109,7 +109,11 @@ func PostReplicaPublish(w http.ResponseWriter, r *http.Request) {
 		writePublishError(w, err)
 		return
 	}
-	activityEvents := activityBefore.Events(tx)
+	activityEvents, err := metadata_service.RecordActivity(tx, binding.subject, "", activityBefore)
+	if err != nil {
+		replicaFailure(w, err)
+		return
+	}
 	if !binding.revalidate(w, r, true) {
 		return
 	}

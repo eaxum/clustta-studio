@@ -74,9 +74,9 @@ func ProjectStorageMiddleware(next http.Handler) http.HandlerFunc {
 		if len(parts) > 0 && parts[0] != "" {
 			projectPath, err := safeProjectPath(CONFIG.ProjectsDir, parts[0])
 			if err == nil && utils.FileExists(projectPath) {
-		isConversionRoute := len(parts) == 2 && parts[1] == "storage-conversion"
-		isSyncEventsRoute := len(parts) == 2 && parts[1] == "sync-events"
-		if !isConversionRoute && !isSyncEventsRoute {
+				isConversionRoute := len(parts) == 2 && parts[1] == "storage-conversion"
+				isSyncEventsRoute := len(parts) == 2 && parts[1] == "sync-events"
+				if !isConversionRoute && !isSyncEventsRoute {
 					if chunk_service.ProjectConversionActive(projectPath) {
 						http.Error(w, "Project is unavailable while its storage is being converted", http.StatusServiceUnavailable)
 						return
@@ -218,6 +218,7 @@ func (s *APIServer) Run() error {
 	router.HandleFunc("PUT /{project}/ignore-list", SetProjectIgnoreListHandler)
 	router.HandleFunc("PUT /{project}/toggle-close", ToggleProjectCloseHandler)
 	router.HandleFunc("GET /{project}/sync/changes", GetReplicaChanges)
+	router.HandleFunc("GET /{project}/activity", GetProjectActivity)
 	router.HandleFunc("POST /{project}/sync/publish", PostReplicaPublish)
 	router.HandleFunc("GET /{project}/data", GetDataHandler)
 	router.HandleFunc("POST /{project}/data", PostDataHandler)

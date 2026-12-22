@@ -2,6 +2,7 @@ package main
 
 import (
 	"clustta/internal/metadata_service"
+	"clustta/internal/projectactivity"
 	"clustta/internal/utils"
 	"encoding/json"
 	"errors"
@@ -62,7 +63,11 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 		writeMutationError(w, e)
 		return
 	}
-	activityEvents := activityBefore.Events(tx)
+	activityEvents, activityErr := metadata_service.RecordActivity(tx, id, "", activityBefore)
+	if activityErr != nil {
+		http.Error(w, "Failed to record project activity", http.StatusInternalServerError)
+		return
+	}
 	if e = tx.Commit(); e != nil {
 		http.Error(w, "Internal server error", 500)
 		return
@@ -98,9 +103,22 @@ func PatchCollectionsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	ids := make([]string, 0, len(req.Collections))
+	for _, patch := range req.Collections {
+		ids = append(ids, patch.Id)
+	}
+	collectionActivity, e := projectactivity.CaptureCollections(tx, ids)
+	if e != nil {
+		http.Error(w, "Failed to capture collection activity", http.StatusInternalServerError)
+		return
+	}
 	out, e := metadata_service.ApplyCollections(tx, id, req)
 	if e != nil {
 		writeMutationError(w, e)
+		return
+	}
+	if e = collectionActivity.Record(tx, id, ""); e != nil {
+		http.Error(w, "Failed to record collection activity", http.StatusInternalServerError)
 		return
 	}
 	if e = tx.Commit(); e != nil {

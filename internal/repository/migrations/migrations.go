@@ -2,6 +2,7 @@ package migrations
 
 import (
 	"clustta/internal/compatibility"
+	"clustta/internal/projectactivity"
 	"clustta/internal/utils"
 	"fmt"
 	"strconv"
@@ -60,6 +61,9 @@ func RunMigrations(db *sqlx.DB, currentVersion string, schema string) error {
 		if err := EnsureChangelogSchema(tx); err != nil {
 			return err
 		}
+		if err := projectactivity.Prepare(tx, true); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	tx, err := db.Beginx()
@@ -102,6 +106,9 @@ func RunMigrations(db *sqlx.DB, currentVersion string, schema string) error {
 		return err
 	}
 
+	if err := projectactivity.Prepare(tx, true); err != nil {
+		return err
+	}
 	err = utils.SetProjectVersion(tx, LatestVersion)
 	if err != nil {
 		return err
