@@ -1353,13 +1353,13 @@ func PostDataHandler(
 		log.Printf("Warning: Failed to update project registry after sync (%s): %v", project, err)
 	}
 
-	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
-		actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
-		for _, event := range activityEvents {
-			dispatchStudioAssetEvent(ddb, project, authUser.Id, actorName, event)
-		}
-		_ = ddb.Close()
-	}
+	metadata_service.DispatchCommittedMutation(metadata_service.CommittedMutation{
+		ProjectID: project,
+		ActorID:   authUser.Id,
+		ActorName: formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username),
+		Source:    metadata_service.MutationSourceSync,
+		Events:    activityEvents,
+	})
 
 	// Notify integration listeners when sync touched integration_project rows
 	// so they reconcile within seconds instead of waiting for the next tick.
@@ -1456,14 +1456,16 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Warning: Failed to update project registry after status update (%s): %v", project, err)
 	}
 
-	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
-		actorName := formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username)
-		for _, event := range activityEvents {
-			event.Kind = metadata_service.StatusChangedEvent
-			dispatchStudioAssetEvent(ddb, project, authUser.Id, actorName, event)
-		}
-		_ = ddb.Close()
+	for i := range activityEvents {
+		activityEvents[i].Kind = metadata_service.StatusChangedEvent
 	}
+	metadata_service.DispatchCommittedMutation(metadata_service.CommittedMutation{
+		ProjectID: project,
+		ActorID:   authUser.Id,
+		ActorName: formatStudioActorName(authUser.FirstName, authUser.LastName, authUser.Username),
+		Source:    metadata_service.MutationSourcePatch,
+		Events:    activityEvents,
+	})
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"clustta/internal/integrations"
+	"clustta/internal/metadata_service"
 	"clustta/internal/repository"
 	"clustta/internal/server/studio_integration_service"
 	"clustta/internal/syncevents"
@@ -505,6 +506,7 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 		return "skipped-inactive-task-type:" + activeAssignmentType(a, mapping.ExternalType) + "!=" + asset.AssetTypeName, nil
 	}
 
+	activityBefore := metadata_service.CaptureAssetIDs(tx, []string{asset.Id})
 	assigneeChanged := false
 	statusChanged := false
 	if !assigneesSame {
@@ -542,6 +544,15 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 
 	// Bump sync_token so connected clients pull (and changelog pruning runs) for every committed mapping write.
 	assetChanged := assigneeChanged || statusChanged
+	var activityEvents []metadata_service.AssetActivityEvent
+	var projectName string
+	if assetChanged {
+		activityEvents = activityBefore.Events(tx)
+		projectName, _ = utils.GetProjectName(tx)
+		if projectName == "" {
+			projectName = strings.TrimSuffix(filepath.Base(projectPath), filepath.Ext(projectPath))
+		}
+	}
 	if err := utils.SetProjectSyncToken(tx, uuid.New().String()); err != nil {
 		return "", err
 	}
@@ -554,6 +565,15 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 		return "", err
 	}
 	syncevents.Notify(notifyKey)
+	if len(activityEvents) > 0 {
+		metadata_service.DispatchCommittedMutation(metadata_service.CommittedMutation{
+			ProjectID: projectName,
+			ActorID:   "integration",
+			ActorName: "Integration",
+			Source:    metadata_service.MutationSourceIntegration,
+			Events:    activityEvents,
+		})
+	}
 	if !assetChanged {
 		if !statusSame && !statusMapped {
 			return "status-no-mapping:" + a.Status, nil

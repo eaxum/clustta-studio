@@ -555,6 +555,29 @@ func buildStudioAssetActionURL(studioID, projectID, assetID, checkpointID string
 	return "clustta://asset?" + params.Encode()
 }
 
+func init() {
+	metadata_service.RegisterMutationConsumer(func(mutation metadata_service.CommittedMutation) {
+		ddb, err := openStudioDashboardDB()
+		if err != nil || ddb == nil {
+			return
+		}
+		defer ddb.Close()
+		actorName := mutation.ActorName
+		if actorName == "" && mutation.ActorID != "" {
+			var actor struct {
+				FirstName string `db:"first_name"`
+				LastName  string `db:"last_name"`
+				UserName  string `db:"username"`
+			}
+			_ = ddb.Get(&actor, `SELECT first_name, last_name, username FROM "user" WHERE id = $1`, mutation.ActorID)
+			actorName = formatStudioActorName(actor.FirstName, actor.LastName, actor.UserName)
+		}
+		for _, event := range mutation.Events {
+			dispatchStudioAssetEvent(ddb, mutation.ProjectID, mutation.ActorID, actorName, event)
+		}
+	})
+}
+
 func dispatchStudioAssetEvent(
 	db *sqlx.DB,
 	projectID, actorID, actorName string,

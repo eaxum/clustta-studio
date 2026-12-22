@@ -74,20 +74,12 @@ func PatchAssetsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
 
-	if ddb, dErr := openStudioDashboardDB(); dErr == nil {
-		projectName := r.PathValue("project")
-		var actor struct {
-			FirstName string `db:"first_name"`
-			LastName  string `db:"last_name"`
-			UserName  string `db:"username"`
-		}
-		_ = ddb.Get(&actor, `SELECT first_name, last_name, username FROM "user" WHERE id = $1`, id)
-		actorName := formatStudioActorName(actor.FirstName, actor.LastName, actor.UserName)
-		for _, event := range activityEvents {
-			dispatchStudioAssetEvent(ddb, projectName, id, actorName, event)
-		}
-		_ = ddb.Close()
-	}
+	metadata_service.DispatchCommittedMutation(metadata_service.CommittedMutation{
+		ProjectID: r.PathValue("project"),
+		ActorID:   id,
+		Source:    metadata_service.MutationSourcePatch,
+		Events:    activityEvents,
+	})
 }
 func PatchCollectionsHandler(w http.ResponseWriter, r *http.Request) {
 	id, projectPath, db, ok := openMutationProject(w, r)

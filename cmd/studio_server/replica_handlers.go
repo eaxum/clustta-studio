@@ -3,6 +3,7 @@ package main
 import (
 	"clustta/internal/compatibility"
 	"clustta/internal/error_service"
+	"clustta/internal/metadata_service"
 	"clustta/internal/repository"
 	"clustta/internal/repository/replica"
 	pb "clustta/internal/repository/repositorypb"
@@ -94,6 +95,7 @@ func PostReplicaPublish(w http.ResponseWriter, r *http.Request) {
 	if !requireReplicaMember(w, tx, binding.subject) {
 		return
 	}
+	activityBefore := metadata_service.CapturePublishActivity(tx, req.Rows, req.Deletions)
 	receipt, err := replica.Publish(
 		r.Context(),
 		tx,
@@ -107,6 +109,7 @@ func PostReplicaPublish(w http.ResponseWriter, r *http.Request) {
 		writePublishError(w, err)
 		return
 	}
+	activityEvents := activityBefore.Events(tx)
 	if !binding.revalidate(w, r, true) {
 		return
 	}
@@ -115,6 +118,12 @@ func PostReplicaPublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notifyProjectSyncEvent(binding.path)
+	metadata_service.DispatchCommittedMutation(metadata_service.CommittedMutation{
+		ProjectID: r.PathValue("project"),
+		ActorID:   binding.subject,
+		Source:    metadata_service.MutationSourcePublish,
+		Events:    activityEvents,
+	})
 	data, err := encodeReplica(receipt)
 	if err != nil {
 		replicaFailure(w, err)

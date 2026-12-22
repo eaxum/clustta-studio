@@ -3,6 +3,8 @@ package metadata_service
 import (
 	"clustta/internal/repository"
 	"clustta/internal/repository/models"
+	pb "clustta/internal/repository/repositorypb"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -129,5 +131,79 @@ func TestSyncActivityUsesPersistedChangesAndNewCheckpoints(t *testing.T) {
 	}
 	if events := before.Events(tx); len(events) != 1 || events[0].Summary != "restored Final Animation" {
 		t.Fatalf("restore events: %+v", events)
+	}
+}
+
+func TestCapturePublishActivityUncappedCheckpointsAndReplay(t *testing.T) {
+	db := openAssetActivityTestDB(t)
+	tx := db.MustBegin()
+	defer tx.Rollback()
+
+	checkpoints := make([]*pb.Checkpoint, 0, 7)
+	for i := 1; i <= 7; i++ {
+		checkpoints = append(checkpoints, &pb.Checkpoint{Id: fmt.Sprintf("cp-%d", i)})
+	}
+	rows := &pb.ProjectData{
+		Assets:            []*pb.Asset{{Id: "new-asset"}, {Id: "animation"}},
+		AssetsCheckpoints: checkpoints,
+	}
+	before := CapturePublishActivity(tx, rows, []*pb.Tomb{{TableName: "asset", Id: "gone"}})
+	for i := 1; i <= 7; i++ {
+		tx.MustExec(`INSERT INTO asset_checkpoint (id, asset_id, created_at, mtime, xxhash_checksum, time_modified, file_size, chunks, author_id, version_number)
+			VALUES (?, 'animation', '2026-01-01', 1, '', 1, 0, '', 'actor', ?)`, fmt.Sprintf("cp-%d", i), i)
+	}
+	tx.MustExec(`INSERT INTO asset (id, created_at, mtime, name, extension, status_id, asset_type_id, collection_id)
+		VALUES ('new-asset', '2026-01-01', 1, 'Prop', '.blend', 'wip', 'generic', 'shots')`)
+
+	events := before.Events(tx)
+	cpCount := 0
+	for _, ev := range events {
+		if ev.Kind == CheckpointCreatedEvent {
+			cpCount++
+		}
+	}
+	if cpCount != 7 {
+		t.Fatalf("expected all 7 checkpoint events (uncapped), got %d", cpCount)
+	}
+
+	replayBefore := CapturePublishActivity(tx, rows, nil)
+	if replayEvents := replayBefore.Events(tx); len(replayEvents) != 0 {
+		t.Fatalf("expected no replay events, got %+v", replayEvents)
+	}
+}
+
+func TestCaptureAssetIDsAndDispatcher(t *testing.T) {
+	db := openAssetActivityTestDB(t)
+	tx := db.MustBegin()
+	defer tx.Rollback()
+
+	before := CaptureAssetIDs(tx, []string{"animation"})
+	tx.MustExec(`UPDATE asset SET status_id = 'approved', assignee_id = 'sarah' WHERE id = 'animation'`)
+	events := before.Events(tx)
+	if len(events) != 1 || events[0].AssignedUserID != "sarah" {
+		t.Fatalf("unexpected CaptureAssetIDs events: %+v", events)
+	}
+
+	var gotA, gotB int
+	unregA := RegisterMutationConsumer(func(m CommittedMutation) {
+		gotA += len(m.Events)
+	})
+	unregB := RegisterMutationConsumer(func(m CommittedMutation) {
+		gotB += len(m.Events)
+	})
+	defer unregB()
+
+	DispatchCommittedMutation(CommittedMutation{Source: MutationSourceIntegration, Events: nil})
+	if gotA != 0 || gotB != 0 {
+		t.Fatalf("expected empty events to be a no-op")
+	}
+	DispatchCommittedMutation(CommittedMutation{Source: MutationSourceIntegration, Events: events})
+	if gotA != 1 || gotB != 1 {
+		t.Fatalf("expected fan-out to both consumers, got A=%d B=%d", gotA, gotB)
+	}
+	unregA()
+	DispatchCommittedMutation(CommittedMutation{Source: MutationSourceIntegration, Events: events})
+	if gotA != 1 || gotB != 2 {
+		t.Fatalf("expected unregA to stop deliveries, got A=%d B=%d", gotA, gotB)
 	}
 }

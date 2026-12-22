@@ -3,6 +3,7 @@ package metadata_service
 import (
 	"clustta/internal/repository"
 	"clustta/internal/repository/models"
+	pb "clustta/internal/repository/repositorypb"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,10 +14,9 @@ import (
 )
 
 const (
-	AssetUpdatedEvent           = "asset.updated"
-	StatusChangedEvent          = "status.changed"
-	CheckpointCreatedEvent      = "checkpoint.created"
-	maxSyncCheckpointActivities = 5
+	AssetUpdatedEvent      = "asset.updated"
+	StatusChangedEvent     = "status.changed"
+	CheckpointCreatedEvent = "checkpoint.created"
 )
 
 type AssetActivityEvent struct {
@@ -96,6 +96,11 @@ func CaptureAssetPatchActivity(tx *sqlx.Tx, req AssetRequest) AssetActivitySnaps
 	return captureAssetActivity(tx, ids)
 }
 
+// CaptureAssetIDs records pre-mutation asset state for explicit asset IDs.
+func CaptureAssetIDs(tx *sqlx.Tx, ids []string) AssetActivitySnapshot {
+	return captureAssetActivity(tx, ids)
+}
+
 func captureAssetActivity(tx *sqlx.Tx, ids []string) AssetActivitySnapshot {
 	snapshot := AssetActivitySnapshot{states: make(map[string]assetActivityState, len(ids))}
 	for _, id := range ids {
@@ -145,6 +150,33 @@ func CaptureSyncActivity(tx *sqlx.Tx, assets []models.Asset, checkpoints []model
 	return snapshot
 }
 
+// CapturePublishActivity captures pre-mutation state for /sync/publish rows and deletions.
+func CapturePublishActivity(tx *sqlx.Tx, rows *pb.ProjectData, deletions []*pb.Tomb) SyncActivitySnapshot {
+	var assets []models.Asset
+	var checkpoints []models.Checkpoint
+	if rows != nil {
+		assets = make([]models.Asset, 0, len(rows.Assets))
+		for _, a := range rows.Assets {
+			if a != nil {
+				assets = append(assets, models.Asset{Id: a.Id})
+			}
+		}
+		checkpoints = make([]models.Checkpoint, 0, len(rows.AssetsCheckpoints))
+		for _, cp := range rows.AssetsCheckpoints {
+			if cp != nil {
+				checkpoints = append(checkpoints, models.Checkpoint{Id: cp.Id, Trashed: cp.Trashed})
+			}
+		}
+	}
+	tombs := make([]repository.Tomb, 0, len(deletions))
+	for _, d := range deletions {
+		if d != nil {
+			tombs = append(tombs, repository.Tomb{TableName: d.TableName, Id: d.Id})
+		}
+	}
+	return CaptureSyncActivity(tx, assets, checkpoints, tombs)
+}
+
 func (snapshot AssetActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
 	var events []AssetActivityEvent
 	for _, id := range snapshot.ids {
@@ -181,9 +213,6 @@ func (snapshot AssetActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
 func (snapshot SyncActivitySnapshot) Events(tx *sqlx.Tx) []AssetActivityEvent {
 	var events []AssetActivityEvent
 	for _, id := range snapshot.checkpointIDs {
-		if len(events) >= maxSyncCheckpointActivities {
-			break
-		}
 		var checkpoint struct {
 			AssetID string `db:"asset_id"`
 			Version int    `db:"version_number"`
