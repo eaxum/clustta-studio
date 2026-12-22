@@ -177,9 +177,11 @@ func InitDB(projectPath string, studioName, workingDir, projectId string, user a
 	if err != nil {
 		return err
 	}
-	tx.Commit()
-
-	return nil
+	err = migrations.EnsureChangelogSchema(tx)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func initData(tx *sqlx.Tx) error {

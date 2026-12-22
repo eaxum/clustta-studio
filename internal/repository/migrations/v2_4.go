@@ -68,5 +68,8 @@ func MigrateV2_4(tx *sqlx.Tx, _ string) error {
 	if err != nil || !hasConfig {
 		return err
 	}
+	if err := EnsureChangelogSchema(tx); err != nil {
+		return err
+	}
 	return utils.SetProjectSyncToken(tx, uuid.New().String())
 }

@@ -136,7 +136,7 @@ func TestPublishAtomicUpdateReplayAndConflicts(t *testing.T) {
 
 	// Snapshot reflects updated revision and canonical values.
 	tx = db.MustBegin()
-	snap, err := Snapshot(ctx, tx, "proj-1", "admin", compatibility.CurrentAPIVersion)
+	snap, err := Snapshot(ctx, tx, "proj-1", "admin")
 	if err != nil {
 		t.Fatalf("snapshot failed: %v", err)
 	}
@@ -361,18 +361,18 @@ func TestSnapshotIncludesDependencyReferencedCheckpointsAndFiltersPreviews(t *te
 
 	tx := db.MustBegin()
 	defer tx.Rollback()
-	snap, err := Snapshot(ctx, tx, "proj-1", "artist", compatibility.CurrentAPIVersion)
+	snap, err := Snapshot(ctx, tx, "proj-1", "artist")
 	if err != nil {
 		t.Fatalf("snapshot failed: %v", err)
 	}
 	gotCP := map[string]bool{}
-	for _, cp := range snap.CanonicalData.AssetsCheckpoints {
+	for _, cp := range snap.Data.AssetsCheckpoints {
 		gotCP[cp.Id] = true
 	}
 	if !gotCP["cp-pin"] || !gotCP["cp-tag"] || gotCP["cp-unreg"] {
 		t.Fatalf("unexpected checkpoints for ViewCheckpoint=false: %v", gotCP)
 	}
-	if len(snap.CanonicalData.AssetCheckpointTags) != 1 || snap.CanonicalData.AssetCheckpointTags[0].Id != "act-1" {
-		t.Fatalf("unexpected checkpoint tags for ViewCheckpoint=false: %v", snap.CanonicalData.AssetCheckpointTags)
+	if len(snap.Data.AssetCheckpointTags) != 1 || snap.Data.AssetCheckpointTags[0].Id != "act-1" {
+		t.Fatalf("unexpected checkpoint tags for ViewCheckpoint=false: %v", snap.Data.AssetCheckpointTags)
 	}
 }

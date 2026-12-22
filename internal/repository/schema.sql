@@ -1165,3 +1165,11 @@ CREATE INDEX IF NOT EXISTS idx_asset_checkpoint_tag_asset ON asset_checkpoint_ta
 CREATE INDEX IF NOT EXISTS idx_asset_checkpoint_tag_tag ON asset_checkpoint_tag(tag_id);
 CREATE INDEX IF NOT EXISTS idx_collection_dependency_asset ON collection_dependency(asset_id);
 CREATE INDEX IF NOT EXISTS idx_collection_parent ON collection(parent_id);
+
+CREATE TABLE IF NOT EXISTS project_changelog (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_name TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    op TEXT NOT NULL,
+    mtime INTEGER NOT NULL DEFAULT 0
+);

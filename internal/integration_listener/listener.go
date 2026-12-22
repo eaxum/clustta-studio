@@ -488,9 +488,17 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 		); uerr != nil {
 			return "", uerr
 		}
+		if err := utils.SetProjectSyncToken(tx, uuid.New().String()); err != nil {
+			return "", err
+		}
+		notifyKey, _ := utils.GetProjectId(tx)
+		if notifyKey == "" {
+			notifyKey = projectPath
+		}
 		if err := tx.Commit(); err != nil {
 			return "", err
 		}
+		syncevents.Notify(notifyKey)
 		return "mapping-only-asset-missing", nil
 	}
 	if !assignmentMatchesActiveAssetType(a, mapping.ExternalType, asset.AssetTypeName) {
@@ -532,29 +540,26 @@ func (l *StudioListener) applyToProject(projectPath string, a integrations.Exter
 		return "", err
 	}
 
-	// Bump sync_token so connected clients pull the new state on next poll.
+	// Bump sync_token so connected clients pull (and changelog pruning runs) for every committed mapping write.
 	assetChanged := assigneeChanged || statusChanged
-	var notifyKey string
-	if assetChanged {
-		if err := utils.SetProjectSyncToken(tx, uuid.New().String()); err != nil {
-			return "", err
-		}
-		notifyKey, _ = utils.GetProjectId(tx)
-		if notifyKey == "" {
-			notifyKey = projectPath
-		}
+	if err := utils.SetProjectSyncToken(tx, uuid.New().String()); err != nil {
+		return "", err
+	}
+	notifyKey, _ := utils.GetProjectId(tx)
+	if notifyKey == "" {
+		notifyKey = projectPath
 	}
 
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
+	syncevents.Notify(notifyKey)
 	if !assetChanged {
 		if !statusSame && !statusMapped {
 			return "status-no-mapping:" + a.Status, nil
 		}
 		return "mapping-only-resolver-empty", nil
 	}
-	syncevents.Notify(notifyKey)
 	parts := []string{}
 	if assigneeChanged {
 		if newUserId == "" {

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jmoiron/sqlx"
 )
+
+const defaultChangelogMaxRows int64 = 10000
 
 func SetTableToSynced(tx *sqlx.Tx, table string) error {
 	query := fmt.Sprintf("UPDATE %s SET synced = 1 WHERE synced = 0;", table)
@@ -177,6 +180,60 @@ func SetProjectSyncToken(tx *sqlx.Tx, syncToken string) error {
 		VALUES ('sync_token', $1, $2)
 		ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, mtime = EXCLUDED.mtime
 	`, syncToken, GetEpochTime())
+	if err != nil {
+		return err
+	}
+	return PruneProjectChangelog(tx, defaultChangelogMaxRows)
+}
+
+// PruneProjectChangelog deletes changelog entries older than the newest maxRows
+// and advances changelog_min_seq atomically.
+func PruneProjectChangelog(tx *sqlx.Tx, maxRows int64) error {
+	if maxRows <= 0 {
+		maxRows = defaultChangelogMaxRows
+	}
+	var exists int
+	if err := tx.Get(&exists, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'project_changelog'"); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return nil
+	}
+	var bounds struct {
+		MinSeq int64 `db:"min_seq"`
+		MaxSeq int64 `db:"max_seq"`
+	}
+	if err := tx.Get(&bounds, `
+		SELECT
+			COALESCE((SELECT MIN(seq) FROM project_changelog), 0) AS min_seq,
+			COALESCE((SELECT MAX(seq) FROM project_changelog), 0) AS max_seq
+	`); err != nil {
+		return err
+	}
+	if bounds.MaxSeq-bounds.MinSeq < maxRows {
+		return nil
+	}
+	var cutoffSeq int64
+	if err := tx.Get(&cutoffSeq, `
+		SELECT seq FROM project_changelog ORDER BY seq DESC LIMIT 1 OFFSET ?
+	`, maxRows-1); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM project_changelog WHERE seq < ?", cutoffSeq); err != nil {
+		return err
+	}
+	newMinSeq := cutoffSeq - 1
+	if newMinSeq < 0 {
+		newMinSeq = 0
+	}
+	_, err := tx.Exec(
+		`INSERT INTO config (name, value, mtime) VALUES ('changelog_min_seq', ?, 0)
+		 ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
+		strconv.FormatInt(newMinSeq, 10),
+	)
 	return err
 }
 

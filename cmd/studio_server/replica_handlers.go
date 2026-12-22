@@ -19,7 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func GetReplicaSnapshot(w http.ResponseWriter, r *http.Request) {
+func GetReplicaChanges(w http.ResponseWriter, r *http.Request) {
 	binding, ok := resolveReplica(w, r)
 	if !ok {
 		return
@@ -39,7 +39,13 @@ func GetReplicaSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !requireReplicaMember(w, tx, binding.subject) {
 		return
 	}
-	snapshot, err := replica.Snapshot(r.Context(), tx, binding.id, binding.subject, compatibility.FromContext(r.Context()).Version)
+	resp, err := replica.Changes(
+		r.Context(),
+		tx,
+		binding.id,
+		binding.subject,
+		r.URL.Query().Get("cursor"),
+	)
 	if err != nil {
 		writeSnapshotError(w, err)
 		return
@@ -48,7 +54,7 @@ func GetReplicaSnapshot(w http.ResponseWriter, r *http.Request) {
 		replicaFailure(w, err)
 		return
 	}
-	data, err := encodeReplica(snapshot)
+	data, err := encodeReplica(resp)
 	if err != nil {
 		replicaFailure(w, err)
 		return

@@ -121,7 +121,7 @@ func (v visibility) filter(scope string) (string, []any) {
 	}
 }
 
-func Snapshot(ctx context.Context, tx *sqlx.Tx, expectedID, subject, api string) (*pb.ReplicaSnapshot, error) {
+func Snapshot(ctx context.Context, tx *sqlx.Tx, expectedID, subject string) (*pb.ReplicaChangesResponse, error) {
 	id, err := utils.GetProjectId(tx)
 	if err != nil {
 		return nil, err
@@ -145,7 +145,14 @@ func Snapshot(ctx context.Context, tx *sqlx.Tx, expectedID, subject, api string)
 		return nil, err
 	}
 	data := &pb.ProjectData{}
-	snapshot := &pb.ReplicaSnapshot{ContractVersion: ContractVersion, ApiVersion: api, ProjectId: id, VisibilitySubject: subject, SyncToken: token, CanonicalData: data}
+	snapshot := &pb.ReplicaChangesResponse{
+		ContractVersion:   ContractVersion,
+		ProjectId:         id,
+		VisibilitySubject: subject,
+		SyncToken:         token,
+		Mode:              pb.ReplicaChangesMode_REPLICA_CHANGES_MODE_SNAPSHOT,
+		Data:              data,
+	}
 	remaining := MaxMetadataBytes
 	visible := map[string]map[string]bool{}
 	for _, t := range tables {
@@ -179,8 +186,8 @@ func Snapshot(ctx context.Context, tx *sqlx.Tx, expectedID, subject, api string)
 		if ids[t.Id] {
 			return nil, fmt.Errorf("%w: contradictory %s deletion", ErrInvalidSnapshot, t.TableName)
 		}
-		if v.role.ProjectWideScope && v.role.ViewCollection && v.role.ViewAsset && v.role.ViewDoneAsset && v.role.ViewCheckpoint && v.role.ViewTemplate && v.role.CreateAsset && v.role.ManageIntegrations {
-			snapshot.CanonicalDeletions = append(snapshot.CanonicalDeletions, &pb.Tomb{TableName: t.TableName, Id: t.Id, Mtime: int64(t.Mtime)})
+		if hasFullVisibility(v.role) {
+			snapshot.Deletions = append(snapshot.Deletions, &pb.Tomb{TableName: t.TableName, Id: t.Id, Mtime: int64(t.Mtime)})
 		}
 	}
 	for _, role := range data.Roles {
@@ -201,6 +208,10 @@ func Snapshot(ctx context.Context, tx *sqlx.Tx, expectedID, subject, api string)
 		return nil, err
 	}
 	snapshot.Settings, err = snapshotSettings(tx, map[string][]byte{"project_name": []byte(name), "project_icon": []byte(icon), "ignore_list": []byte("[]"), "is_closed": []byte("0")})
+	if err != nil {
+		return nil, err
+	}
+	snapshot.Cursor, err = cursorForSnapshot(tx, id, subject, member.RoleId, member.Role)
 	if err != nil {
 		return nil, err
 	}

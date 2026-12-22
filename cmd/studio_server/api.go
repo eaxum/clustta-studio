@@ -217,7 +217,7 @@ func (s *APIServer) Run() error {
 	router.HandleFunc("PUT /{project}/icon", SetProjectIconHandler)
 	router.HandleFunc("PUT /{project}/ignore-list", SetProjectIgnoreListHandler)
 	router.HandleFunc("PUT /{project}/toggle-close", ToggleProjectCloseHandler)
-	router.HandleFunc("GET /{project}/sync/snapshot", GetReplicaSnapshot)
+	router.HandleFunc("GET /{project}/sync/changes", GetReplicaChanges)
 	router.HandleFunc("POST /{project}/sync/publish", PostReplicaPublish)
 	router.HandleFunc("GET /{project}/data", GetDataHandler)
 	router.HandleFunc("POST /{project}/data", PostDataHandler)

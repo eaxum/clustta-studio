@@ -131,6 +131,10 @@ func readTable(ctx context.Context, tx *sqlx.Tx, data *repositorypb.ProjectData,
 
 func snapshotSettings(tx *sqlx.Tx, defaults map[string][]byte) ([]*repositorypb.ReplicaSetting, error) {
 	keys := []string{"project_name", "project_icon", "is_closed", "ignore_list", "project_preview", "project_script_settings", "dcc_prelaunch_hooks"}
+	return readSettingsForKeys(tx, keys, defaults)
+}
+
+func readSettingsForKeys(tx *sqlx.Tx, keys []string, defaults map[string][]byte) ([]*repositorypb.ReplicaSetting, error) {
 	settings := make([]*repositorypb.ReplicaSetting, 0, len(keys))
 	for _, key := range keys {
 		setting := &repositorypb.ReplicaSetting{Key: key}
