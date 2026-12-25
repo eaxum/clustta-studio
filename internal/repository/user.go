@@ -3,6 +3,7 @@ package repository
 import (
 	"errors"
 	"reflect"
+	"strings"
 
 	"clustta/internal/auth_service"
 	"clustta/internal/base_service"
@@ -116,6 +117,19 @@ func GetRoleByName(tx *sqlx.Tx, name string) (models.Role, error) {
 		return role, err
 	}
 	return role, nil
+}
+
+// GetRoleByNameCaseInsensitive finds a project role ignoring case.
+func GetRoleByNameCaseInsensitive(tx *sqlx.Tx, name string) (models.Role, error) {
+	roles := []models.Role{}
+	err := base_service.GetByNameCaseInsensitive(tx, "role", strings.TrimSpace(name), &roles)
+	if err != nil {
+		return models.Role{}, err
+	}
+	if len(roles) == 0 {
+		return models.Role{}, error_service.ErrRoleNotFound
+	}
+	return roles[0], nil
 }
 
 func GetOrCreateRole(tx *sqlx.Tx, name string,
@@ -348,7 +362,7 @@ func ChangeUserRole(tx *sqlx.Tx, userId string, roleId string) error {
 
 func RemoveUser(tx *sqlx.Tx, actorID, userId string) error {
 	if actorID == userId {
-		return errors.New("you cannot remove yourself")
+		return error_service.ErrCannotRemoveSelf
 	}
 	var assigned bool
 	if err := tx.Get(&assigned, "SELECT EXISTS (SELECT 1 FROM asset WHERE assignee_id = ? AND trashed = 0)", userId); err != nil {
@@ -358,4 +372,35 @@ func RemoveUser(tx *sqlx.Tx, actorID, userId string) error {
 		return error_service.ErrUserHaveAssetAssigned
 	}
 	return base_service.Delete(tx, "user", userId)
+}
+
+// RemoveProjectCollaborator removes targetUserID while enforcing self-removal,
+// admin-hierarchy, and last-admin protections.
+func RemoveProjectCollaborator(tx *sqlx.Tx, actorID, targetUserID string, actorIsStudioAdmin bool) error {
+	if actorID == targetUserID {
+		return error_service.ErrCannotRemoveSelf
+	}
+	target, err := GetUser(tx, targetUserID)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(target.Role.Name, "admin") {
+		if !actorIsStudioAdmin {
+			actor, err := GetUser(tx, actorID)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(actor.Role.Name, "admin") {
+				return error_service.ErrAdminRoleRequired
+			}
+		}
+		adminUsers, err := getRoleUsers(tx, target.RoleId)
+		if err != nil {
+			return err
+		}
+		if len(adminUsers) <= 1 {
+			return error_service.ErrMustHaveAdmin
+		}
+	}
+	return RemoveUser(tx, actorID, targetUserID)
 }

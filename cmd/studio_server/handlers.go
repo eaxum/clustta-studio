@@ -13,6 +13,7 @@ import (
 	"clustta/internal/server/oidc_service"
 	"clustta/internal/utils"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -557,16 +558,55 @@ func ChangeStudioUserRoleHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer db.Close()
 
+	tx, err := db.Beginx()
+	if err != nil {
+		SendErrorResponse(w, "Error starting transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+
 	// Look up the role ID by name
 	var roleId string
-	err = db.QueryRow("SELECT id FROM role WHERE name = ?", strings.ToLower(roleName)).Scan(&roleId)
+	err = tx.QueryRow("SELECT id FROM role WHERE LOWER(name) = ?", strings.ToLower(roleName)).Scan(&roleId)
 	if err != nil {
 		SendErrorResponse(w, "Invalid role name: "+roleName, http.StatusBadRequest)
 		return
 	}
 
+	var current struct {
+		RoleName  string `db:"role_name"`
+		RoleID    string `db:"role_id"`
+		Active    bool   `db:"active"`
+		IsDeleted bool   `db:"is_deleted"`
+	}
+	err = tx.Get(&current, `
+		SELECT r.name AS role_name, u.role_id, u.active, u.is_deleted
+		FROM user u
+		JOIN role r ON u.role_id = r.id
+		WHERE u.id = ?`, userId)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			SendErrorResponse(w, "User not found", http.StatusNotFound)
+			return
+		}
+		SendErrorResponse(w, "Error looking up user", http.StatusInternalServerError)
+		return
+	}
+
+	if current.Active && !current.IsDeleted && strings.EqualFold(current.RoleName, studioAdminRole) && roleId != current.RoleID {
+		var adminCount int
+		if err := tx.Get(&adminCount, "SELECT COUNT(*) FROM user WHERE role_id = ? AND is_deleted = 0 AND active = 1", current.RoleID); err != nil {
+			SendErrorResponse(w, "Error counting studio admins", http.StatusInternalServerError)
+			return
+		}
+		if adminCount <= 1 {
+			SendErrorResponse(w, "Cannot demote the last active studio admin", http.StatusConflict)
+			return
+		}
+	}
+
 	// Update the user's role
-	result, err := db.Exec("UPDATE user SET role_id = ? WHERE id = ?", roleId, userId)
+	result, err := tx.Exec("UPDATE user SET role_id = ? WHERE id = ?", roleId, userId)
 	if err != nil {
 		log.Printf("Error updating user role: %v", err)
 		SendErrorResponse(w, "Error updating user role", http.StatusInternalServerError)
@@ -576,6 +616,11 @@ func ChangeStudioUserRoleHandler(w http.ResponseWriter, r *http.Request) {
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
 		SendErrorResponse(w, "User not found", http.StatusNotFound)
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		SendErrorResponse(w, "Error updating user role", http.StatusInternalServerError)
 		return
 	}
 
@@ -626,6 +671,38 @@ func RemoveStudioUserHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
+	var current struct {
+		RoleName  string `db:"role_name"`
+		RoleID    string `db:"role_id"`
+		Active    bool   `db:"active"`
+		IsDeleted bool   `db:"is_deleted"`
+	}
+	err = tx.Get(&current, `
+		SELECT r.name AS role_name, u.role_id, u.active, u.is_deleted
+		FROM user u
+		JOIN role r ON u.role_id = r.id
+		WHERE u.id = ?`, userId)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			SendErrorResponse(w, "User not found", http.StatusNotFound)
+			return
+		}
+		SendErrorResponse(w, "Error looking up user", http.StatusInternalServerError)
+		return
+	}
+
+	if current.Active && !current.IsDeleted && strings.EqualFold(current.RoleName, studioAdminRole) {
+		var adminCount int
+		if err := tx.Get(&adminCount, "SELECT COUNT(*) FROM user WHERE role_id = ? AND is_deleted = 0 AND active = 1", current.RoleID); err != nil {
+			SendErrorResponse(w, "Error counting studio admins", http.StatusInternalServerError)
+			return
+		}
+		if adminCount <= 1 {
+			SendErrorResponse(w, "Cannot remove the last active studio admin", http.StatusConflict)
+			return
+		}
+	}
+
 	result, err := tx.Exec("UPDATE user SET is_deleted = 1, active = 0 WHERE id = ?", userId)
 	if err != nil {
 		log.Printf("Error removing user: %v", err)
@@ -636,6 +713,11 @@ func RemoveStudioUserHandler(w http.ResponseWriter, r *http.Request) {
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
 		SendErrorResponse(w, "User not found", http.StatusNotFound)
+		return
+	}
+	if _, err := tx.Exec("DELETE FROM studio_project_user WHERE user_id = ?", userId); err != nil {
+		log.Printf("Error removing studio project memberships: %v", err)
+		SendErrorResponse(w, "Error removing user", http.StatusInternalServerError)
 		return
 	}
 	if _, err := tx.Exec("DELETE FROM api_token WHERE user_id = ?", userId); err != nil {
@@ -1213,6 +1295,13 @@ func PostDataHandler(
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if studioUser, exists, lookupErr := getStudioUser(authUser.Id); lookupErr != nil {
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	} else if exists && strings.EqualFold(studioUser.RoleName, "guest") {
+		SendErrorResponse(w, "Guests cannot modify project data", http.StatusForbidden)
+		return
+	}
 	project := r.PathValue("project")
 	projectPath, pathErr := safeProjectPath(CONFIG.ProjectsDir, project)
 	if pathErr != nil {
@@ -1409,6 +1498,13 @@ func UpdateStatusHandler(w http.ResponseWriter, r *http.Request) {
 	authUser, ok := getAuthUser(r)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if studioUser, exists, lookupErr := getStudioUser(authUser.Id); lookupErr != nil {
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	} else if exists && strings.EqualFold(studioUser.RoleName, "guest") {
+		SendErrorResponse(w, "Guests cannot modify project data", http.StatusForbidden)
 		return
 	}
 	project := r.PathValue("project")

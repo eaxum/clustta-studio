@@ -2,12 +2,17 @@ package sync_service
 
 import (
 	"clustta/internal/compatibility"
+	"clustta/internal/error_service"
 	"clustta/internal/repository"
 	"clustta/internal/repository/models"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jmoiron/sqlx"
 )
+
+const roleNameAdmin = "admin"
 
 // PermissionError is returned when a sync push attempts an operation the
 // caller's project role does not allow. Handlers should map this to HTTP 403.
@@ -125,14 +130,15 @@ func AuthorizeProjectDataWriteForAPI(tx *sqlx.Tx, callerUserId string, bypass bo
 		return deny("role", "modify", "")
 	}
 
-	// Users: new rows = AddUser; role_id diff = ChangeRole; never allow self-elevation
+	// Users: membership changes must go through HTTP /collaborators endpoints.
+	// Role changes enforce self-elevation and admin-hierarchy checks.
 	for _, u := range data.Users {
 		local, err := repository.GetUser(tx, u.Id)
 		if err != nil {
-			if !role.AddUser {
-				return deny("user", "add", u.Id)
+			if errors.Is(err, error_service.ErrUserNotFound) {
+				return deny("user", "add_via_sync", u.Id)
 			}
-			continue
+			return err
 		}
 		if local.RoleId == u.RoleId {
 			continue
@@ -142,6 +148,18 @@ func AuthorizeProjectDataWriteForAPI(tx *sqlx.Tx, callerUserId string, bypass bo
 		}
 		if !role.ChangeRole {
 			return deny("user", "change_role", u.Id)
+		}
+		localRole, err := repository.GetRole(tx, local.RoleId)
+		if err != nil {
+			return err
+		}
+		incomingRole, err := repository.GetRole(tx, u.RoleId)
+		if err != nil {
+			return deny("user", "invalid_role", u.Id)
+		}
+		if (strings.EqualFold(localRole.Name, roleNameAdmin) || strings.EqualFold(incomingRole.Name, roleNameAdmin)) &&
+			!strings.EqualFold(role.Name, roleNameAdmin) {
+			return deny("user", "admin_hierarchy", u.Id)
 		}
 	}
 
@@ -430,6 +448,8 @@ func authorizeTomb(role models.Role, projectWide, requirePurge bool, t repositor
 		if !role.ManageRoles {
 			return deny(t.TableName, "delete", t.Id)
 		}
+	case "user":
+		return deny("user", "delete_via_sync", t.Id)
 	default:
 		// Unknown project data is restricted to the reserved admin role.
 		if !projectWide {

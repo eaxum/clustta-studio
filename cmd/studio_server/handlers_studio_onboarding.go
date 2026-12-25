@@ -259,7 +259,7 @@ func AddStudioUserHandler(w http.ResponseWriter, r *http.Request) {
 	if roleName == "" {
 		roleName = "user"
 	}
-	if roleName != "admin" && roleName != "user" {
+	if roleName != "admin" && roleName != "user" && roleName != "guest" {
 		SendErrorResponse(w, "Invalid role name: "+roleName, http.StatusBadRequest)
 		return
 	}

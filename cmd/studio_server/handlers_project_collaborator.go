@@ -1,9 +1,11 @@
 package main
 
 import (
+	"clustta/internal/error_service"
 	"clustta/internal/repository"
 	"clustta/internal/utils"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -27,6 +29,19 @@ func AddProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 	authUser, ok := getAuthUser(r)
 	if !ok {
 		SendErrorResponse(w, "Not authenticated", http.StatusUnauthorized)
+		return
+	}
+	callerStudioUser, callerInStudio, studioErr := getStudioUser(authUser.Id)
+	if studioErr != nil {
+		SendErrorResponse(w, "Error checking studio membership", http.StatusInternalServerError)
+		return
+	}
+	if !callerInStudio {
+		SendErrorResponse(w, "You are not a member of this studio", http.StatusForbidden)
+		return
+	}
+	if strings.EqualFold(callerStudioUser.RoleName, "guest") {
+		SendErrorResponse(w, "Guests cannot manage project collaborators", http.StatusForbidden)
 		return
 	}
 
@@ -65,7 +80,19 @@ func AddProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Role == "" {
-		body.Role = "Artist"
+		body.Role = "artist"
+	}
+
+	targetRole, err := repository.GetRoleByNameCaseInsensitive(ptx, body.Role)
+	if err != nil {
+		SendErrorResponse(w, "Role not found", http.StatusBadRequest)
+		return
+	}
+	isAssigningAdmin := strings.EqualFold(targetRole.Name, "admin")
+	callerIsAdmin := strings.EqualFold(requestingUser.Role.Name, "admin") || strings.EqualFold(callerStudioUser.RoleName, studioAdminRole)
+	if isAssigningAdmin && !callerIsAdmin {
+		SendErrorResponse(w, "Only project or studio admins can assign the admin role", http.StatusForbidden)
+		return
 	}
 
 	type addResult struct {
@@ -94,6 +121,10 @@ func AddProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 			results = append(results, addResult{UserId: userId, Status: "error", Message: "User is not a studio member"})
 			continue
 		}
+		if isAssigningAdmin && strings.EqualFold(serverUser.RoleName, "guest") {
+			results = append(results, addResult{UserId: userId, Status: "error", Message: "Studio guests cannot be assigned the project admin role"})
+			continue
+		}
 
 		// Check if already in the project
 		existingUser, _ := repository.GetUser(ptx, userId)
@@ -102,15 +133,8 @@ func AddProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Get the role in the project
-		role, err := repository.GetRoleByName(ptx, body.Role)
-		if err != nil {
-			results = append(results, addResult{UserId: userId, Status: "error", Message: "Role not found"})
-			continue
-		}
-
 		// Add user to the project .clst file
-		_, err = repository.AddKnownUser(ptx, serverUser.Id, serverUser.Email, serverUser.UserName, serverUser.FirstName, serverUser.LastName, role.Id, nil, false)
+		_, err = repository.AddKnownUser(ptx, serverUser.Id, serverUser.Email, serverUser.UserName, serverUser.FirstName, serverUser.LastName, targetRole.Id, nil, false)
 		if err != nil {
 			SendErrorResponse(w, "Failed to add project member", http.StatusInternalServerError)
 			return
@@ -205,6 +229,19 @@ func RemoveProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 		SendErrorResponse(w, "Not authenticated", http.StatusUnauthorized)
 		return
 	}
+	callerStudioUser, callerInStudio, studioErr := getStudioUser(authUser.Id)
+	if studioErr != nil {
+		SendErrorResponse(w, "Error checking studio membership", http.StatusInternalServerError)
+		return
+	}
+	if !callerInStudio {
+		SendErrorResponse(w, "You are not a member of this studio", http.StatusForbidden)
+		return
+	}
+	if strings.EqualFold(callerStudioUser.RoleName, "guest") {
+		SendErrorResponse(w, "Guests cannot manage project collaborators", http.StatusForbidden)
+		return
+	}
 
 	dbConn, err := utils.OpenDb(projectPath)
 	if err != nil {
@@ -230,9 +267,22 @@ func RemoveProjectCollaboratorHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = repository.RemoveUser(ptx, authUser.Id, collabUserId)
+	err = repository.RemoveProjectCollaborator(ptx, authUser.Id, collabUserId, strings.EqualFold(callerStudioUser.RoleName, studioAdminRole))
 	if err != nil {
-		SendErrorResponse(w, "Error removing user from project", http.StatusInternalServerError)
+		switch {
+		case errors.Is(err, error_service.ErrCannotRemoveSelf):
+			SendErrorResponse(w, "Cannot remove yourself from the project", http.StatusBadRequest)
+		case errors.Is(err, error_service.ErrUserNotFound):
+			SendErrorResponse(w, "Collaborator not found in project", http.StatusNotFound)
+		case errors.Is(err, error_service.ErrAdminRoleRequired):
+			SendErrorResponse(w, "Only project or studio admins can remove an admin", http.StatusForbidden)
+		case errors.Is(err, error_service.ErrMustHaveAdmin):
+			SendErrorResponse(w, "Cannot remove the last project admin", http.StatusConflict)
+		case errors.Is(err, error_service.ErrUserHaveAssetAssigned):
+			SendErrorResponse(w, "Collaborator has assigned assets", http.StatusConflict)
+		default:
+			SendErrorResponse(w, "Error removing user from project", http.StatusInternalServerError)
+		}
 		return
 	}
 
@@ -279,6 +329,15 @@ func GetProjectCollaboratorsHandler(w http.ResponseWriter, r *http.Request) {
 		SendErrorResponse(w, "Not authenticated", http.StatusUnauthorized)
 		return
 	}
+	_, callerInStudio, studioErr := getStudioUser(authUser.Id)
+	if studioErr != nil {
+		SendErrorResponse(w, "Error checking studio membership", http.StatusInternalServerError)
+		return
+	}
+	if !callerInStudio {
+		SendErrorResponse(w, "You are not a member of this studio", http.StatusForbidden)
+		return
+	}
 
 	dbConn, err := utils.OpenDb(projectPath)
 	if err != nil {
@@ -309,6 +368,7 @@ func GetProjectCollaboratorsHandler(w http.ResponseWriter, r *http.Request) {
 
 	type collaboratorInfo struct {
 		Id        string `json:"id"`
+		UserId    string `json:"user_id"`
 		FirstName string `json:"first_name"`
 		LastName  string `json:"last_name"`
 		Username  string `json:"username"`
@@ -321,6 +381,7 @@ func GetProjectCollaboratorsHandler(w http.ResponseWriter, r *http.Request) {
 	for _, user := range users {
 		collaborators = append(collaborators, collaboratorInfo{
 			Id:        user.Id,
+			UserId:    user.Id,
 			FirstName: user.FirstName,
 			LastName:  user.LastName,
 			Username:  user.Username,

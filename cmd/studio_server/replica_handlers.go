@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/DataDog/zstd"
 	"github.com/jmoiron/sqlx"
@@ -255,7 +256,7 @@ func resolveReplica(w http.ResponseWriter, r *http.Request) (replicaBinding, boo
 		SendErrorResponse(w, "authentication_required", http.StatusUnauthorized)
 		return replicaBinding{}, false
 	}
-	_, member, err := getStudioUser(principal.Id)
+	studioUser, member, err := getStudioUser(principal.Id)
 	if err != nil {
 		replicaFailure(w, err)
 		return replicaBinding{}, false
@@ -269,7 +270,12 @@ func resolveReplica(w http.ResponseWriter, r *http.Request) (replicaBinding, boo
 		SendErrorResponse(w, "project_not_found", http.StatusNotFound)
 		return replicaBinding{}, false
 	}
-	return replicaBinding{subject: principal.Id, path: path, open: func() (*sqlx.DB, error) { return utils.OpenDb(path) }}, true
+	return replicaBinding{
+		subject:  principal.Id,
+		path:     path,
+		open:     func() (*sqlx.DB, error) { return utils.OpenDb(path) },
+		readOnly: strings.EqualFold(studioUser.RoleName, "guest"),
+	}, true
 }
 
 const replicaRevisionHeader = "X-Clustta-Sync-Token"

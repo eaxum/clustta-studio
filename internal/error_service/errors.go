@@ -34,6 +34,8 @@ var (
 	ErrStatusNotFound           = errors.New("asset status not found")
 	ErrUserNotFound             = errors.New("user not found")
 	ErrRoleNotFound             = errors.New("role not found")
+	ErrCannotRemoveSelf         = errors.New("cannot remove yourself")
+	ErrAdminRoleRequired        = errors.New("admin privileges required")
 	ErrUserHaveAssetAssigned     = errors.New("user have asset assigned")
 	ErrDependencyTypeNotFound   = errors.New("asset dependency type not found")
 	ErrAssetDependencyNotFound   = errors.New("asset dependency not found")
