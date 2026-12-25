@@ -263,6 +263,8 @@ type StudioInfoResponse struct {
 	Url           string                     `json:"url"`
 	AltUrl        string                     `json:"alt_url"`
 	HostingMode   string                     `json:"hosting_mode"`
+	HasLogo       bool                       `json:"has_logo"`
+	LogoMTime     int64                      `json:"logo_mtime"`
 	ProjectSchema string                     `json:"project_schema"`
 	API           compatibility.APIInfo      `json:"api"`
 	Capabilities  StudioCapabilitiesResponse `json:"capabilities"`
@@ -310,12 +312,19 @@ func GetStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 		studioId = "private-studio"
 	}
 
+	hasLogo, logoMTime, err := getStudioLogoMeta(CONFIG.StudioUsersDB)
+	if err != nil {
+		log.Printf("[GetStudioInfo] failed to read studio logo meta: %v", err)
+	}
+
 	response := StudioInfoResponse{
 		Id:            studioId,
 		Name:          CONFIG.ServerName,
 		Url:           CONFIG.ServerURL,
 		AltUrl:        CONFIG.ServerAltURL,
 		HostingMode:   "private",
+		HasLogo:       hasLogo,
+		LogoMTime:     logoMTime,
 		ProjectSchema: compatibility.CurrentProjectSchema,
 		API:           compatibility.Info(),
 		Capabilities: StudioCapabilitiesResponse{
@@ -425,12 +434,19 @@ func UpdateStudioInfoHandler(w http.ResponseWriter, r *http.Request) {
 	if studioId == "" {
 		studioId = "private-studio"
 	}
+	hasLogo, logoMTime, err := getStudioLogoMeta(CONFIG.StudioUsersDB)
+	if err != nil {
+		log.Printf("[GetStudioInfo] failed to read studio logo meta: %v", err)
+	}
+
 	response := StudioInfoResponse{
 		Id:            studioId,
 		Name:          CONFIG.ServerName,
 		Url:           CONFIG.ServerURL,
 		AltUrl:        CONFIG.ServerAltURL,
 		HostingMode:   "private",
+		HasLogo:       hasLogo,
+		LogoMTime:     logoMTime,
 		ProjectSchema: compatibility.CurrentProjectSchema,
 		API:           compatibility.Info(),
 		Capabilities: StudioCapabilitiesResponse{

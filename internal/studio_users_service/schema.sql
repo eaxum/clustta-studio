@@ -220,3 +220,10 @@ CREATE TABLE IF NOT EXISTS asset_subscription (
     created_at TEXT NOT NULL,
     PRIMARY KEY (project_id, asset_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS config (
+    name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE,
+    value CLOB,
+    mtime INTEGER NOT NULL,
+    CHECK( typeof(name)='text' AND length(name)>=1)
+);
