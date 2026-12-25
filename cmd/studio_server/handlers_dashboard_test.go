@@ -51,7 +51,7 @@ func TestDashboardStudioCapabilitiesAndAuth(t *testing.T) {
 		t.Fatal("expected capabilities.dashboard.feed_v1 = true")
 	}
 
-	unauthReq := httptest.NewRequest(http.MethodGet, "/v1/activity", nil)
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/me/activity", nil)
 	unauthRR := httptest.NewRecorder()
 	GetStudioActivityHandler(unauthRR, unauthReq)
 	if unauthRR.Code != http.StatusUnauthorized {
@@ -91,14 +91,14 @@ func TestDashboardStudioFeedContributionsAndNotifications(t *testing.T) {
 	}
 	_ = db.Close()
 
-	req := withStudioUser(httptest.NewRequest(http.MethodGet, "/v1/activity", nil), user)
+	req := withStudioUser(httptest.NewRequest(http.MethodGet, "/api/me/activity", nil), user)
 	rr := httptest.NewRecorder()
 	GetStudioActivityHandler(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("activity status = %d", rr.Code)
 	}
 
-	req = withStudioUser(httptest.NewRequest(http.MethodGet, "/v1/contributions?year=2026", nil), user)
+	req = withStudioUser(httptest.NewRequest(http.MethodGet, "/api/me/contributions?year=2026", nil), user)
 	rr = httptest.NewRecorder()
 	GetStudioContributionsHandler(rr, req)
 	if rr.Code != http.StatusOK {
@@ -111,18 +111,18 @@ func TestDashboardStudioFeedContributionsAndNotifications(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/me/notifications", GetStudioNotificationsHandler)
-	mux.HandleFunc("POST /v1/me/notifications/{id}/read", MarkStudioNotificationReadHandler)
-	mux.HandleFunc("POST /v1/me/notifications/read-all", MarkAllStudioNotificationsReadHandler)
+	mux.HandleFunc("GET /api/me/notifications", GetStudioNotificationsHandler)
+	mux.HandleFunc("POST /api/me/notifications/{id}/read", MarkStudioNotificationReadHandler)
+	mux.HandleFunc("POST /api/me/notifications/read-all", MarkAllStudioNotificationsReadHandler)
 
-	req = withStudioUser(httptest.NewRequest(http.MethodPost, "/v1/me/notifications/sn-1/read", nil), user)
+	req = withStudioUser(httptest.NewRequest(http.MethodPost, "/api/me/notifications/sn-1/read", nil), user)
 	rr = httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("mark read status = %d", rr.Code)
 	}
 
-	req = withStudioUser(httptest.NewRequest(http.MethodGet, "/v1/me/notifications?unread_only=true", nil), user)
+	req = withStudioUser(httptest.NewRequest(http.MethodGet, "/api/me/notifications?unread_only=true", nil), user)
 	rr = httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 	var notifResp struct {
@@ -190,13 +190,13 @@ func TestDashboardStudioRetentionBackfillSubscriptionsAndBot(t *testing.T) {
 		t.Fatalf("register subscribed collaborator: %v", err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /v1/me/subscriptions/{project_id}/{asset_id}", SaveStudioAssetSubscriptionHandler)
+	mux.HandleFunc("PUT /api/me/subscriptions/{project_id}/{asset_id}", SaveStudioAssetSubscriptionHandler)
 	mux.HandleFunc("PUT /studio/integrations/{studio_id}/{integration_id}", SaveStudioIntegrationHandler)
-	mux.HandleFunc("POST /v1/me/notification-channels/{channel}/verify", RequestStudioChannelVerificationHandler)
-	mux.HandleFunc("POST /v1/me/notification-channels/{channel}/confirm", ConfirmStudioChannelVerificationHandler)
-	mux.HandleFunc("GET /v1/me/notification-channels", GetStudioNotificationChannelsHandler)
+	mux.HandleFunc("POST /api/me/notification-channels/{channel}/verify", RequestStudioChannelVerificationHandler)
+	mux.HandleFunc("POST /api/me/notification-channels/{channel}/confirm", ConfirmStudioChannelVerificationHandler)
+	mux.HandleFunc("GET /api/me/notification-channels", GetStudioNotificationChannelsHandler)
 
-	subReq := withStudioUser(httptest.NewRequest(http.MethodPut, "/v1/me/subscriptions/FilmA/asset-1", strings.NewReader(`{"subscribed":true,"muted":false}`)), u2)
+	subReq := withStudioUser(httptest.NewRequest(http.MethodPut, "/api/me/subscriptions/FilmA/asset-1", strings.NewReader(`{"subscribed":true,"muted":false}`)), u2)
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, subReq)
 	if rr.Code != http.StatusOK {
@@ -289,7 +289,7 @@ func TestDashboardStudioRetentionBackfillSubscriptionsAndBot(t *testing.T) {
 		t.Fatalf("save discord integration status=%d: %s", rr.Code, rr.Body.String())
 	}
 
-	verifyReq := withStudioUser(httptest.NewRequest(http.MethodPost, "/v1/me/notification-channels/discord/verify", strings.NewReader(`{"external_handle":"987654"}`)), u1)
+	verifyReq := withStudioUser(httptest.NewRequest(http.MethodPost, "/api/me/notification-channels/discord/verify", strings.NewReader(`{"external_handle":"987654"}`)), u1)
 	rr = httptest.NewRecorder()
 	mux.ServeHTTP(rr, verifyReq)
 	if rr.Code != http.StatusOK {
@@ -302,7 +302,7 @@ func TestDashboardStudioRetentionBackfillSubscriptionsAndBot(t *testing.T) {
 		t.Fatalf("expected 6-digit code, got %q", storedCode)
 	}
 
-	confirmReq := withStudioUser(httptest.NewRequest(http.MethodPost, "/v1/me/notification-channels/discord/confirm", strings.NewReader(`{"code":"`+storedCode+`"}`)), u1)
+	confirmReq := withStudioUser(httptest.NewRequest(http.MethodPost, "/api/me/notification-channels/discord/confirm", strings.NewReader(`{"code":"`+storedCode+`"}`)), u1)
 	rr = httptest.NewRecorder()
 	mux.ServeHTTP(rr, confirmReq)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"verified":true`) {
@@ -378,7 +378,7 @@ func TestDashboardAssetAudience(t *testing.T) {
 	} {
 		t.Run(tc.user, func(t *testing.T) {
 			reply := httptest.NewRecorder()
-			GetStudioActivityHandler(reply, withStudioUser(httptest.NewRequest(http.MethodGet, "/v1/activity", nil), UserInfo{Id: tc.user}))
+			GetStudioActivityHandler(reply, withStudioUser(httptest.NewRequest(http.MethodGet, "/api/me/activity", nil), UserInfo{Id: tc.user}))
 			if reply.Code != http.StatusOK {
 				t.Fatalf("activity status %d: %s", reply.Code, reply.Body.String())
 			}
@@ -392,7 +392,7 @@ func TestDashboardAssetAudience(t *testing.T) {
 				t.Fatalf("activity = %+v", activity.Items)
 			}
 			reply = httptest.NewRecorder()
-			GetStudioNotificationsHandler(reply, withStudioUser(httptest.NewRequest(http.MethodGet, "/v1/me/notifications", nil), UserInfo{Id: tc.user}))
+			GetStudioNotificationsHandler(reply, withStudioUser(httptest.NewRequest(http.MethodGet, "/api/me/notifications", nil), UserInfo{Id: tc.user}))
 			if reply.Code != http.StatusOK {
 				t.Fatalf("notifications status %d: %s", reply.Code, reply.Body.String())
 			}
