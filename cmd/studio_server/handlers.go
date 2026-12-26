@@ -875,6 +875,7 @@ func RenameProjectHandler(
 	if err := renameStudioProjectInIndex(projectName, newProjectName, newProjectPath); err != nil {
 		log.Printf("Warning: Failed to update project registry after rename (%s -> %s): %v", projectName, newProjectName, err)
 	}
+	rotateSyncTokenAndNotify(newProjectPath)
 
 	projectInfo, err := repository.GetProjectInfo(newProjectPath, user)
 	if err != nil {
