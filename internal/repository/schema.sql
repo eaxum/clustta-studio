@@ -868,6 +868,12 @@ BEGIN
     );
 END;
 
+CREATE TRIGGER IF NOT EXISTS user_insert_clear_tomb AFTER INSERT ON user
+FOR EACH ROW
+BEGIN
+    DELETE FROM tomb WHERE id = NEW.id AND lower(table_name) = 'user';
+END;
+
 CREATE TABLE IF NOT EXISTS tomb (
     id TEXT PRIMARY KEY,
     mtime INTEGER NOT NULL,

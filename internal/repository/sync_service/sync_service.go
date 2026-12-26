@@ -424,6 +424,9 @@ func WriteProjectData(tx *sqlx.Tx, data ProjectData, strict bool) error {
 				return err
 			}
 		} else {
+			if err := repository.RemoveItemFromTomb(tx, user.Id, "user"); err != nil {
+				return err
+			}
 			if localUser.MTime < user.MTime {
 				if localUser.RoleId != user.RoleId {
 					err = repository.ChangeUserRole(tx, user.Id, user.RoleId)

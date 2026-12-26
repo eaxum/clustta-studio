@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 
 	"clustta/internal/repository"
 	"clustta/internal/repository/models"
@@ -184,7 +185,8 @@ func Snapshot(ctx context.Context, tx *sqlx.Tx, expectedID, subject string) (*pb
 			continue
 		}
 		if ids[t.Id] {
-			return nil, fmt.Errorf("%w: contradictory %s deletion", ErrInvalidSnapshot, t.TableName)
+			log.Printf("replica snapshot: ignoring stale %s tomb %s for live row", t.TableName, t.Id)
+			continue
 		}
 		if hasFullVisibility(v.role) {
 			snapshot.Deletions = append(snapshot.Deletions, &pb.Tomb{TableName: t.TableName, Id: t.Id, Mtime: int64(t.Mtime)})

@@ -310,3 +310,58 @@ func TestChangelogUnlinkedIntegrationMappingFallsBackToSnapshot(t *testing.T) {
 		t.Fatalf("expected deletion for iam-2, got %+v", resp.Deletions)
 	}
 }
+
+func TestSnapshotIgnoresStaleUserTombAndSchemaCleansItUp(t *testing.T) {
+	db := openTestProject(t)
+	ctx := context.Background()
+
+	// Seed a stale user tomb that contradicts the live 'artist' row.
+	db.MustExec(`INSERT INTO tomb(id, mtime, table_name, synced) VALUES ('artist', 50, 'user', 0)`)
+
+	// Snapshot must succeed and omit the stale tomb instead of failing with ErrInvalidSnapshot.
+	tx := db.MustBegin()
+	resp, err := Changes(ctx, tx, "proj-1", "admin", "")
+	if err != nil {
+		tx.Rollback()
+		t.Fatalf("expected Snapshot to ignore stale user tomb, got error: %v", err)
+	}
+	tx.Commit()
+	for _, d := range resp.Deletions {
+		if d.TableName == "user" && d.Id == "artist" {
+			t.Fatalf("expected stale user tomb omitted from snapshot deletions, got %+v", d)
+		}
+	}
+
+	// EnsureChangelogSchema removes existing contradictory tombs and installs user_insert_clear_tomb.
+	tx = db.MustBegin()
+	if err := migrations.EnsureChangelogSchema(tx); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var tombCount int
+	if err := db.Get(&tombCount, "SELECT COUNT(*) FROM tomb WHERE id = 'artist' AND lower(table_name) = 'user'"); err != nil {
+		t.Fatal(err)
+	}
+	if tombCount != 0 {
+		t.Fatalf("expected EnsureChangelogSchema to remove stale user tomb, got %d", tombCount)
+	}
+
+	// Deleting and re-inserting a user automatically clears its tomb via trigger.
+	db.MustExec(`DELETE FROM user WHERE id = 'artist'`)
+	if err := db.Get(&tombCount, "SELECT COUNT(*) FROM tomb WHERE id = 'artist' AND lower(table_name) = 'user'"); err != nil {
+		t.Fatal(err)
+	}
+	if tombCount != 1 {
+		t.Fatalf("expected delete trigger to insert user tomb, got %d", tombCount)
+	}
+	db.MustExec(`INSERT INTO user(id, mtime, added_at, first_name, last_name, username, email, role_id) VALUES ('artist', 2, '2026-01-02', 'Ar', 'Tist', 'artist', 'artist@example.com', 'role-artist')`)
+	if err := db.Get(&tombCount, "SELECT COUNT(*) FROM tomb WHERE id = 'artist' AND lower(table_name) = 'user'"); err != nil {
+		t.Fatal(err)
+	}
+	if tombCount != 0 {
+		t.Fatalf("expected user_insert_clear_tomb trigger to clear tomb on re-insert, got %d", tombCount)
+	}
+}

@@ -51,6 +51,10 @@ func EnsureChangelogSchema(tx *sqlx.Tx) error {
 			return err
 		}
 	}
+	var hasTomb int
+	if err := tx.Get(&hasTomb, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tomb'"); err != nil {
+		return err
+	}
 	for _, table := range changelogSyncTables {
 		var exists int
 		if err := tx.Get(&exists, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table); err != nil {
@@ -61,6 +65,21 @@ func EnsureChangelogSchema(tx *sqlx.Tx) error {
 		}
 		if err := installTableChangelogTriggers(tx, table); err != nil {
 			return err
+		}
+		if hasTomb > 0 {
+			if _, err := tx.Exec(
+				fmt.Sprintf("DELETE FROM tomb WHERE lower(table_name) = ? AND id IN (SELECT id FROM %s)", table),
+				table,
+			); err != nil {
+				return err
+			}
+			if table == "user" {
+				if _, err := tx.Exec(
+					"CREATE TRIGGER IF NOT EXISTS user_insert_clear_tomb AFTER INSERT ON user FOR EACH ROW BEGIN DELETE FROM tomb WHERE id = NEW.id AND lower(table_name) = 'user'; END",
+				); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
