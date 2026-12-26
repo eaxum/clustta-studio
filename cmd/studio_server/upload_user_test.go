@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"clustta/internal/compatibility"
@@ -22,19 +24,29 @@ import (
 
 type rejectPhotoRequestTransport struct{}
 
-func (rejectPhotoRequestTransport) RoundTrip(*http.Request) (*http.Response, error) {
+func (rejectPhotoRequestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/persons") {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`[{"id":"admin","role_name":"admin"}]`)),
+			Request:    req,
+		}, nil
+	}
 	return nil, errors.New("unexpected photo request")
 }
 
 func TestPostDataHandlerAcceptsImportedUserOutsideStudioDirectory(t *testing.T) {
-	oldDirectory, oldTransport, oldPrivate := CONFIG.ProjectsDir, http.DefaultTransport, constants.PrivateMode
+	oldDirectory, oldTransport, oldPrivate, oldPrivateConfig := CONFIG.ProjectsDir, http.DefaultTransport, constants.PrivateMode, CONFIG.Private
 	CONFIG.ProjectsDir = t.TempDir()
 	http.DefaultTransport = rejectPhotoRequestTransport{}
 	constants.PrivateMode = false
+	CONFIG.Private = false
 	t.Cleanup(func() {
 		CONFIG.ProjectsDir = oldDirectory
 		http.DefaultTransport = oldTransport
 		constants.PrivateMode = oldPrivate
+		CONFIG.Private = oldPrivateConfig
 	})
 
 	projectPath := filepath.Join(CONFIG.ProjectsDir, "upload.clst")
